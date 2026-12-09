@@ -1,13 +1,14 @@
 from contextlib import asynccontextmanager
 
 import psycopg
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Query
 from pydantic import BaseModel
 from psycopg.rows import dict_row
 
 from .config import settings
 from .db import check_database, migrate
 from .jobs import enqueue
+from .search import hybrid_search
 from .validation import InvalidRepoUrl
 
 
@@ -71,3 +72,38 @@ def list_repos() -> list[dict]:
             FROM repos r ORDER BY r.id
             """
         ).fetchall()
+
+VALID_KINDS = {"commit", "pr", "issue", "code"}
+SNIPPET_CHARS = 500
+
+
+@app.get("/search")
+def search(
+    repo_id: int,
+    q: str = Query(min_length=1, max_length=300),
+    limit: int = Query(default=10, ge=1, le=20),
+    kinds: str | None = None,
+) -> list[dict]:
+    kind_list = None
+    if kinds:
+        kind_list = [k.strip() for k in kinds.split(",") if k.strip()]
+        if not kind_list or not set(kind_list) <= VALID_KINDS:
+            raise HTTPException(status_code=400, detail="kinds must be from: commit, pr, issue, code")
+    with psycopg.connect(settings.database_url) as conn:
+        exists = conn.execute("SELECT 1 FROM repos WHERE id = %s", (repo_id,)).fetchone()
+    if exists is None:
+        raise HTTPException(status_code=404, detail="Repository not found")
+    results = hybrid_search(repo_id, q, limit=limit, kinds=kind_list)
+    return [
+        {
+            "id": r["id"],
+            "kind": r["kind"],
+            "title": r["title"],
+            "snippet": r["content"][:SNIPPET_CHARS],
+            "url": r["url"],
+            "metadata": r["metadata"],
+            "score": round(r["score"], 4),
+            "sources": r["sources"],
+        }
+        for r in results
+    ]

@@ -6,6 +6,8 @@ from .clone import CloneError, clone_repo
 from .config import settings
 from .db import migrate
 from .github_api import GitHubError, ingest_prs_and_issues
+from .chunker import build_chunks
+from .code_chunks import collect_code_chunks
 from .ingest import ingest_commits
 from .validation import InvalidRepoUrl, parse_github_url
 
@@ -48,10 +50,14 @@ def run_job(job_id: int, url: str) -> None:
         result = ingest_commits(owner, name, info)
         set_job(job_id, repo_id=result["repo_id"], progress="Fetching pull requests and issues")
         extra = ingest_prs_and_issues(owner, name)
+        set_job(job_id, progress="Embedding chunks")
+        code = collect_code_chunks(owner, name, info["path"], info["head_sha"])
+        chunk_result = build_chunks(result["repo_id"], code)
         summary = (
             f"{result['commits']} commits, {result['files']} file changes, "
             f"{extra['pull_requests']} PRs, {extra['issues']} issues"
         )
+        summary += f", {chunk_result['chunks']} chunks embedded"
         set_job(job_id, status="done", progress=summary, error=None)
         log(f"job {job_id} done: {summary}")
     except (InvalidRepoUrl, CloneError, GitHubError) as exc:

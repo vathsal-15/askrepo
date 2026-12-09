@@ -71,3 +71,22 @@ CREATE INDEX IF NOT EXISTS idx_commit_files_commit ON commit_files(commit_id);
 CREATE INDEX IF NOT EXISTS idx_commit_files_path ON commit_files(path);
 CREATE INDEX IF NOT EXISTS idx_jobs_status ON jobs(status);
 ALTER TABLE jobs ADD COLUMN IF NOT EXISTS url TEXT;
+
+CREATE TABLE IF NOT EXISTS chunks (
+  id SERIAL PRIMARY KEY,
+  repo_id INT NOT NULL REFERENCES repos(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL,
+  ref_key TEXT NOT NULL,
+  title TEXT,
+  content TEXT NOT NULL,
+  url TEXT,
+  metadata JSONB NOT NULL DEFAULT '{}'::jsonb,
+  embedding vector(384),
+  tsv tsvector GENERATED ALWAYS AS (
+    to_tsvector('english', coalesce(title, '') || ' ' || content)
+  ) STORED
+);
+
+CREATE INDEX IF NOT EXISTS idx_chunks_repo_kind ON chunks(repo_id, kind);
+CREATE INDEX IF NOT EXISTS idx_chunks_embedding ON chunks USING hnsw (embedding vector_cosine_ops);
+CREATE INDEX IF NOT EXISTS idx_chunks_tsv ON chunks USING gin (tsv);
