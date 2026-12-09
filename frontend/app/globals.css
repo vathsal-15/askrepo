@@ -1,0 +1,30 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --bg: #f7f7f5;
+  --surface: #ffffff;
+  --text: #1c1f23;
+  --muted: #5d6570;
+  --line: #dcdfe3;
+  --ok: #1b7f4b;
+  --bad: #b3261e;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #14171a;
+    --surface: #1c2024;
+    --text: #e8eaed;
+    --muted: #9aa3ad;
+    --line: #2f353b;
+    --ok: #4cc38a;
+    --bad: #f2736b;
+  }
+}
+
+body {
+  background: var(--bg);
+  color: var(--text);
+}
