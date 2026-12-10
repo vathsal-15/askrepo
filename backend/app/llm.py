@@ -8,6 +8,8 @@ from .config import settings
 
 BASE = "https://generativelanguage.googleapis.com/v1beta"
 FALLBACK_MODELS = ["gemini-3.5-flash-lite", "gemini-3.6-flash"]
+PRIMARY_TIMEOUT = 15
+FALLBACK_TIMEOUT = 25
 log = logging.getLogger("uvicorn.error")
 
 
@@ -17,7 +19,7 @@ class LLMError(Exception):
         self.retryable = retryable
 
 
-def request(method: str, path: str, body: dict | None = None) -> dict:
+def request(method: str, path: str, body: dict | None = None, timeout: float = 40) -> dict:
     if not settings.gemini_api_key:
         raise LLMError("GEMINI_API_KEY is not set")
     data = json.dumps(body).encode() if body is not None else None
@@ -31,7 +33,7 @@ def request(method: str, path: str, body: dict | None = None) -> dict:
         },
     )
     try:
-        with urllib.request.urlopen(req, timeout=40) as resp:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
             return json.loads(resp.read().decode("utf-8"))
     except urllib.error.HTTPError as exc:
         name = path.split(":")[0].rsplit("/", 1)[-1]
@@ -66,10 +68,11 @@ def generate(prompt: str, system: str | None = None, temperature: float = 0.2) -
         body["systemInstruction"] = {"parts": [{"text": system}]}
     models = list(dict.fromkeys([settings.gemini_model, *FALLBACK_MODELS]))
     last: LLMError | None = None
-    for model in models:
+    for index, model in enumerate(models):
+        timeout = PRIMARY_TIMEOUT if index == 0 else FALLBACK_TIMEOUT
         started = time.time()
         try:
-            data = request("POST", f"/models/{model}:generateContent", body)
+            data = request("POST", f"/models/{model}:generateContent", body, timeout=timeout)
             parts = data["candidates"][0]["content"]["parts"]
             log.info("llm model=%s seconds=%.1f ok", model, time.time() - started)
             return "".join(p.get("text", "") for p in parts).strip()
