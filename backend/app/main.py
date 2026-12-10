@@ -107,3 +107,5 @@ def search(
         }
         for r in results
     ]
+from .ask import router as ask_router
+app.include_router(ask_router)
