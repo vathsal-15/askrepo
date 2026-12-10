@@ -1,9 +1,12 @@
+import json
+
 import psycopg
 from fastapi import APIRouter, HTTPException
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from . import cache
-from .answer import answer_question
+from .answer import answer_question, answer_stream
 from .config import settings
 from .llm import LLMError
 from .who import is_who_question, who_answer
@@ -19,8 +22,7 @@ class AskRequest(BaseModel):
     kinds: list[str] | None = None
 
 
-@router.post("/ask")
-def ask(body: AskRequest) -> dict:
+def check_request(body: AskRequest) -> str:
     question = body.question.strip()
     if len(question) < 3:
         raise HTTPException(status_code=400, detail="Question is too short.")
@@ -30,8 +32,18 @@ def ask(body: AskRequest) -> dict:
         found = conn.execute("SELECT 1 FROM repos WHERE id = %s", (body.repo_id,)).fetchone()
     if not found:
         raise HTTPException(status_code=404, detail="Repository not found.")
+    return question
+
+
+def sse(event: dict) -> str:
+    return f"data: {json.dumps(event)}\n\n"
+
+
+@router.post("/ask")
+def ask(body: AskRequest) -> dict:
+    question = check_request(body)
     if is_who_question(question):
-        return {**who_answer(body.repo_id, question), "route": "who", "cached": False}
+        return {"off_topic": False, **who_answer(body.repo_id, question), "route": "who", "cached": False}
     key = cache.make_key(body.repo_id, question, body.kinds)
     hit = cache.get(key)
     if hit:
@@ -42,3 +54,32 @@ def ask(body: AskRequest) -> dict:
         raise HTTPException(status_code=503, detail=str(exc))
     cache.put(key, body.repo_id, result)
     return {**result, "route": "rag", "cached": False}
+
+
+@router.post("/ask/stream")
+def ask_stream(body: AskRequest):
+    question = check_request(body)
+
+    def events():
+        if is_who_question(question):
+            yield sse({"type": "final", "result": {"off_topic": False, **who_answer(body.repo_id, question), "route": "who", "cached": False}})
+            return
+        key = cache.make_key(body.repo_id, question, body.kinds)
+        hit = cache.get(key)
+        if hit:
+            yield sse({"type": "final", "result": {**hit, "route": "rag", "cached": True}})
+            return
+        try:
+            for event in answer_stream(body.repo_id, question, body.kinds):
+                if event["type"] == "final":
+                    cache.put(key, body.repo_id, event["result"])
+                    event = {"type": "final", "result": {**event["result"], "route": "rag", "cached": False}}
+                yield sse(event)
+        except LLMError as exc:
+            yield sse({"type": "error", "message": str(exc)})
+
+    return StreamingResponse(
+        events(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )

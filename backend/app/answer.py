@@ -4,7 +4,7 @@ import psycopg
 from psycopg.rows import dict_row
 
 from .config import settings
-from .llm import generate
+from .llm import generate, generate_stream
 from .search import hybrid_search
 
 TOP_K = 10
@@ -81,14 +81,21 @@ def with_docs(repo_id: int, question: str, rows: list[dict]) -> list[dict]:
     return docs + [r for r in rows if (r["kind"], r["title"], r["url"]) not in seen]
 
 
-def answer_question(repo_id: int, question: str, kinds: list[str] | None = None) -> dict:
+HOLD_CHARS = 12
+
+
+def collect_rows(repo_id: int, question: str, kinds: list[str] | None) -> list[dict]:
     rows = hybrid_search(repo_id, question, limit=TOP_K, kinds=kinds)
     if not kinds:
         rows = with_docs(repo_id, question, rows)
-    if not rows:
-        return {"answer": NOT_FOUND, "grounded": False, "sources": [], "off_topic": False}
-    prompt = f"<context>\n{build_context(rows)}\n</context>\n\nQuestion: {question}"
-    raw = generate(prompt, system=SYSTEM)
+    return rows
+
+
+def build_prompt(rows: list[dict], question: str) -> str:
+    return f"<context>\n{build_context(rows)}\n</context>\n\nQuestion: {question}"
+
+
+def finalize(raw: str, rows: list[dict]) -> dict:
     if OFF_TOPIC_RE.fullmatch(raw.strip()):
         return {"answer": OFF_TOPIC, "grounded": False, "sources": [], "off_topic": True}
     text, used = validate_citations(raw, len(rows))
@@ -102,3 +109,27 @@ def answer_question(repo_id: int, question: str, kinds: list[str] | None = None)
         for n in used
     ]
     return {"answer": text, "grounded": bool(used), "sources": sources, "off_topic": False}
+
+
+def answer_question(repo_id: int, question: str, kinds: list[str] | None = None) -> dict:
+    rows = collect_rows(repo_id, question, kinds)
+    if not rows:
+        return {"answer": NOT_FOUND, "grounded": False, "sources": [], "off_topic": False}
+    return finalize(generate(build_prompt(rows, question), system=SYSTEM), rows)
+
+
+def answer_stream(repo_id: int, question: str, kinds: list[str] | None = None):
+    rows = collect_rows(repo_id, question, kinds)
+    if not rows:
+        yield {"type": "final", "result": {"answer": NOT_FOUND, "grounded": False, "sources": [], "off_topic": False}}
+        return
+    raw = ""
+    sent = 0
+    yield {"type": "status", "sources": len(rows)}
+    for piece in generate_stream(build_prompt(rows, question), system=SYSTEM):
+        raw += piece
+        if len(raw.strip()) < HOLD_CHARS or raw.lstrip().upper().startswith("OFF_TOPIC"):
+            continue
+        yield {"type": "delta", "text": raw[sent:]}
+        sent = len(raw)
+    yield {"type": "final", "result": finalize(raw.strip(), rows)}
