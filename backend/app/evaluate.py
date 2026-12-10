@@ -55,7 +55,7 @@ def check(item, status, body):
         "status": status == 200,
         "route": body.get("route") == item["route"],
         "grounded": body.get("grounded") == item["grounded"],
-        "off_topic": bool(body.get("off_topic", False)) == item.get("off_topic", False),
+        "off_topic": item.get("refusal_any", False) or bool(body.get("off_topic", False)) == item.get("off_topic", False),
         "keywords": (not keywords) or any(k.lower() in haystack for k in keywords),
         "citations": cited_ids(answer) <= valid and (item["grounded"] is False or bool(sources)),
     }

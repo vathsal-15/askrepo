@@ -8,6 +8,7 @@ from .db import migrate
 from .github_api import GitHubError, ingest_prs_and_issues
 from .chunker import build_chunks
 from .code_chunks import collect_code_chunks
+from .docs_chunks import collect_doc_chunks
 from .ingest import ingest_commits
 from .validation import InvalidRepoUrl, parse_github_url
 
@@ -52,7 +53,8 @@ def run_job(job_id: int, url: str) -> None:
         extra = ingest_prs_and_issues(owner, name)
         set_job(job_id, progress="Embedding chunks")
         code = collect_code_chunks(owner, name, info["path"], info["head_sha"])
-        chunk_result = build_chunks(result["repo_id"], code)
+        docs = collect_doc_chunks(owner, name, info["path"], info["head_sha"], info["default_branch"])
+        chunk_result = build_chunks(result["repo_id"], code + docs)
         summary = (
             f"{result['commits']} commits, {result['files']} file changes, "
             f"{extra['pull_requests']} PRs, {extra['issues']} issues"

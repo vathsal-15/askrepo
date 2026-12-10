@@ -10,7 +10,7 @@ from .who import is_who_question, who_answer
 
 router = APIRouter()
 
-VALID_KINDS = {"commit", "pr", "issue", "code"}
+VALID_KINDS = {"commit", "pr", "issue", "code", "doc", "overview"}
 
 
 class AskRequest(BaseModel):

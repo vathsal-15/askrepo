@@ -73,7 +73,7 @@ def list_repos() -> list[dict]:
             """
         ).fetchall()
 
-VALID_KINDS = {"commit", "pr", "issue", "code"}
+VALID_KINDS = {"commit", "pr", "issue", "code", "doc", "overview"}
 SNIPPET_CHARS = 500
 
 
@@ -88,7 +88,7 @@ def search(
     if kinds:
         kind_list = [k.strip() for k in kinds.split(",") if k.strip()]
         if not kind_list or not set(kind_list) <= VALID_KINDS:
-            raise HTTPException(status_code=400, detail="kinds must be from: commit, pr, issue, code")
+            raise HTTPException(status_code=400, detail="kinds must be from: commit, pr, issue, code, doc, overview")
     with psycopg.connect(settings.database_url) as conn:
         exists = conn.execute("SELECT 1 FROM repos WHERE id = %s", (repo_id,)).fetchone()
     if exists is None:

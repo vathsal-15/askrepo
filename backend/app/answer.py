@@ -1,9 +1,14 @@
 import re
 
+import psycopg
+from psycopg.rows import dict_row
+
+from .config import settings
 from .llm import generate
 from .search import hybrid_search
 
 TOP_K = 10
+DOC_EXTRA = 3
 CONTEXT_CHARS = 1200
 NOT_FOUND = "I couldn't find this in the repository's history or code."
 OFF_TOPIC = "This question doesn't seem to be related to this repository. Try asking about its code, history, contributors or how it works."
@@ -14,7 +19,8 @@ SYSTEM = (
     "You answer questions about a GitHub repository using only the sources provided inside <context>.\n"
     "Rules:\n"
     "1. Use only facts stated in the sources. Never use outside knowledge.\n"
-    "2. After each claim, cite the supporting source ids like [1] or [2, 3]. Never cite an id that is not in the context.\n"
+    "2. After each claim, cite the supporting source ids like [1] or [2, 3]. Never cite an id that is not in the context. "
+    "Every answer that states facts must include at least one citation, even when it mainly shows code or commands.\n"
     f"3. If the question is about this repository but the sources do not contain the answer, reply exactly: {NOT_FOUND}\n"
     "4. If the question has nothing to do with this repository, its code, its history, its people or how to use it "
     "(for example general knowledge, chit-chat, or requests unrelated to the project), reply exactly: OFF_TOPIC\n"
@@ -53,8 +59,32 @@ def validate_citations(text: str, count: int) -> tuple[str, list[int]]:
     return re.sub(r"[ \t]+([.,;:])", r"\1", re.sub(r"[ \t]{2,}", " ", cleaned)).strip(), used
 
 
+def pinned_docs(repo_id: int) -> list[dict]:
+    with psycopg.connect(settings.database_url, row_factory=dict_row) as conn:
+        return conn.execute(
+            "SELECT kind, title, content, url, metadata FROM chunks WHERE repo_id = %s AND ("
+            "kind = 'overview' OR (kind = 'doc' AND metadata->>'path' ILIKE 'readme%%' "
+            "AND position('/' in metadata->>'path') = 0 AND ref_key ~ '#[0-2]$')) "
+            "ORDER BY (kind = 'overview'), ref_key",
+            (repo_id,),
+        ).fetchall()
+
+
+def with_docs(repo_id: int, question: str, rows: list[dict]) -> list[dict]:
+    docs: list[dict] = []
+    seen: set = set()
+    for r in pinned_docs(repo_id) + hybrid_search(repo_id, question, limit=DOC_EXTRA, kinds=["doc", "overview"]):
+        key = (r["kind"], r["title"], r["url"])
+        if key not in seen:
+            seen.add(key)
+            docs.append(r)
+    return docs + [r for r in rows if (r["kind"], r["title"], r["url"]) not in seen]
+
+
 def answer_question(repo_id: int, question: str, kinds: list[str] | None = None) -> dict:
     rows = hybrid_search(repo_id, question, limit=TOP_K, kinds=kinds)
+    if not kinds:
+        rows = with_docs(repo_id, question, rows)
     if not rows:
         return {"answer": NOT_FOUND, "grounded": False, "sources": [], "off_topic": False}
     prompt = f"<context>\n{build_context(rows)}\n</context>\n\nQuestion: {question}"
