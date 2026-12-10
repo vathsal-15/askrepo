@@ -51,7 +51,7 @@ def add_repo(body: RepoRequest) -> dict:
 def get_job(job_id: int) -> dict:
     with psycopg.connect(settings.database_url, row_factory=dict_row) as conn:
         row = conn.execute(
-            "SELECT id, url, status, progress, error, created_at, updated_at "
+            "SELECT id, url, status, progress, error, repo_id, created_at, updated_at "
             "FROM jobs WHERE id = %s",
             (job_id,),
         ).fetchone()
