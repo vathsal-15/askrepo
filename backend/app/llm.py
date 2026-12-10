@@ -9,7 +9,7 @@ import urllib.request
 from .config import settings
 
 BASE = "https://generativelanguage.googleapis.com/v1beta"
-FALLBACK_MODELS = ["gemini-3.5-flash-lite", "gemini-3.6-flash"]
+FALLBACK_MODELS = ["gemini-3.1-flash-lite", "gemini-3.6-flash"]
 PRIMARY_TIMEOUT = 15
 FALLBACK_TIMEOUT = 25
 HEDGE_AFTER = 2.5
