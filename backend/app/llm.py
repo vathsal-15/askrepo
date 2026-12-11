@@ -1,18 +1,17 @@
 import json
 import logging
-import queue
-import threading
-import time
+from http.client import HTTPException
 import urllib.error
 import urllib.request
+from collections.abc import Iterator
+from urllib.parse import quote
 
 from .config import settings
+from .telemetry import RequestMetrics
 
 BASE = "https://generativelanguage.googleapis.com/v1beta"
-FALLBACK_MODELS = ["gemini-3.1-flash-lite", "gemini-3.6-flash"]
-PRIMARY_TIMEOUT = 15
+PRIMARY_TIMEOUT = 20
 FALLBACK_TIMEOUT = 25
-HEDGE_AFTER = 2.5
 log = logging.getLogger("uvicorn.error")
 
 
@@ -22,54 +21,40 @@ class LLMError(Exception):
         self.retryable = retryable
 
 
-def map_http_error(exc: urllib.error.HTTPError, name: str) -> LLMError:
-    if exc.code == 429:
-        return LLMError(f"Free AI quota reached for {name}. Try again later.", retryable=True)
-    if exc.code in (500, 502, 503, 504):
-        return LLMError(f"{name} is busy right now (error {exc.code}). Try again in a moment.", retryable=True)
-    if exc.code == 404:
-        return LLMError(f"Model '{name}' not found.", retryable=True)
-    if exc.code in (400, 401, 403):
+def map_http_error(code: int, model: str) -> LLMError:
+    if code == 429:
+        return LLMError(f"AI quota reached for {model}. Try again later.", retryable=True)
+    if code == 404 or code >= 500:
+        return LLMError(f"{model} is unavailable. Try again shortly.", retryable=True)
+    if code in (400, 401, 403):
         return LLMError("Gemini rejected the request. Check GEMINI_API_KEY and GEMINI_MODEL.")
-    return LLMError(f"Gemini error {exc.code}")
+    return LLMError(f"Gemini error {code}")
 
 
-def open_url(method: str, path: str, body: dict | None, timeout: float):
+def open_url(method: str, path: str, body: dict | None, timeout: float, model: str = "Gemini"):
     if not settings.gemini_api_key:
         raise LLMError("GEMINI_API_KEY is not set")
-    data = json.dumps(body).encode() if body is not None else None
     req = urllib.request.Request(
         BASE + path,
-        data=data,
+        data=json.dumps(body).encode() if body is not None else None,
         method=method,
-        headers={
-            "Content-Type": "application/json",
-            "x-goog-api-key": settings.gemini_api_key,
-        },
+        headers={"Content-Type": "application/json", "x-goog-api-key": settings.gemini_api_key},
     )
     try:
         return urllib.request.urlopen(req, timeout=timeout)
     except urllib.error.HTTPError as exc:
-        name = path.split("?")[0].split(":")[0].rsplit("/", 1)[-1]
-        raise map_http_error(exc, name)
-    except (urllib.error.URLError, TimeoutError):
-        raise LLMError("Could not reach Gemini", retryable=True)
-
-
-def request(method: str, path: str, body: dict | None = None, timeout: float = 40) -> dict:
-    with open_url(method, path, body, timeout) as resp:
-        try:
-            return json.loads(resp.read().decode("utf-8"))
-        except (TimeoutError, OSError):
-            raise LLMError("Could not reach Gemini", retryable=True)
+        raise map_http_error(exc.code, model) from exc
+    except (urllib.error.URLError, TimeoutError) as exc:
+        raise LLMError("Could not reach Gemini", retryable=True) from exc
 
 
 def list_models() -> list[str]:
-    data = request("GET", "/models?pageSize=100")
+    with open_url("GET", "/models?pageSize=100", None, PRIMARY_TIMEOUT) as resp:
+        data = json.load(resp)
     return [
-        m["name"].removeprefix("models/")
-        for m in data.get("models", [])
-        if "generateContent" in m.get("supportedGenerationMethods", [])
+        model["name"].removeprefix("models/")
+        for model in data.get("models", [])
+        if "generateContent" in model.get("supportedGenerationMethods", [])
     ]
 
 
@@ -84,119 +69,79 @@ def build_body(prompt: str, system: str | None, temperature: float) -> dict:
 
 
 def model_chain() -> list[str]:
-    return list(dict.fromkeys([settings.gemini_model, *FALLBACK_MODELS]))
+    models = [settings.gemini_model, *settings.gemini_fallback_models.split(",")]
+    return list(dict.fromkeys(model.strip() for model in models if model.strip()))
 
 
-def generate(prompt: str, system: str | None = None, temperature: float = 0.2) -> str:
+def answer_parts(payload: dict) -> str:
+    candidates = payload.get("candidates") or []
+    if not candidates:
+        return ""
+    parts = candidates[0].get("content", {}).get("parts", [])
+    return "".join(part.get("text", "") for part in parts if not part.get("thought"))
+
+
+def generate_stream(
+    prompt: str,
+    system: str | None = None,
+    temperature: float = 0.2,
+    metrics: RequestMetrics | None = None,
+) -> Iterator[str]:
     body = build_body(prompt, system, temperature)
-    last: LLMError | None = None
+    last = LLMError("No Gemini model is configured")
     for index, model in enumerate(model_chain()):
         timeout = PRIMARY_TIMEOUT if index == 0 else FALLBACK_TIMEOUT
-        started = time.time()
+        path = f"/models/{quote(model, safe='')}:streamGenerateContent?alt=sse"
+        produced = False
+        finished = False
+        if metrics and settings.gemini_api_key:
+            metrics.provider_calls += 1
+            metrics.model = model
+            metrics.input_tokens = None
+            metrics.output_tokens = None
         try:
-            data = request("POST", f"/models/{model}:generateContent", body, timeout=timeout)
-            parts = data["candidates"][0]["content"]["parts"]
-            log.info("llm model=%s seconds=%.1f ok", model, time.time() - started)
-            return "".join(p.get("text", "") for p in parts).strip()
-        except LLMError as exc:
-            log.info("llm model=%s seconds=%.1f error=%s", model, time.time() - started, exc)
-            last = exc
-            if not exc.retryable:
-                raise
-        except (KeyError, IndexError):
-            log.info("llm model=%s seconds=%.1f error=no answer", model, time.time() - started)
+            with open_url("POST", path, body, timeout, model) as resp:
+                for line in resp:
+                    if not line.startswith(b"data:"):
+                        continue
+                    data = line[5:].strip()
+                    if not data or data == b"[DONE]":
+                        continue
+                    try:
+                        event = json.loads(data)
+                    except ValueError:
+                        log.warning("Gemini returned a malformed stream event for %s", model)
+                        continue
+                    candidates = event.get("candidates") or []
+                    if candidates and candidates[0].get("finishReason") == "STOP":
+                        finished = True
+                    if metrics and "usageMetadata" in event:
+                        metrics.record_usage(model, event["usageMetadata"])
+                    if event.get("error"):
+                        raise LLMError("Gemini returned a streaming error", retryable=True)
+                    text = answer_parts(event)
+                    if text:
+                        produced = True
+                        yield text
+            if produced:
+                return
             last = LLMError("Gemini returned no answer", retryable=True)
+        except (OSError, HTTPException, LLMError) as exc:
+            log.info("Gemini stream ended with %s for %s", type(exc).__name__, model)
+            if produced and finished:
+                return
+            if produced:
+                raise LLMError("The connection to Gemini was interrupted. Please ask again.") from exc
+            last = exc if isinstance(exc, LLMError) else LLMError("Could not reach Gemini", retryable=True)
+            if not last.retryable:
+                raise last
     raise last
 
 
-def stream_worker(index: int, model: str, body: dict, timeout: float, out: queue.Queue, stop: threading.Event) -> None:
-    started = time.time()
-    first = True
-    produced = False
-    try:
-        with open_url("POST", f"/models/{model}:streamGenerateContent?alt=sse", body, timeout) as resp:
-            for raw in resp:
-                if stop.is_set():
-                    return
-                line = raw.decode("utf-8", errors="replace").strip()
-                if not line.startswith("data:"):
-                    continue
-                payload = line[5:].strip()
-                if not payload or payload == "[DONE]":
-                    continue
-                try:
-                    parts = json.loads(payload)["candidates"][0]["content"]["parts"]
-                except (ValueError, KeyError, IndexError, TypeError):
-                    continue
-                text = "".join(p.get("text", "") for p in parts)
-                if text:
-                    if first:
-                        log.info("llm stream model=%s first_token=%.1fs", model, time.time() - started)
-                        first = False
-                    produced = True
-                    out.put((index, "delta", text))
-        out.put((index, "done", produced))
-    except LLMError as exc:
-        log.info("llm stream model=%s seconds=%.1f error=%s", model, time.time() - started, exc)
-        out.put((index, "error", exc))
-    except (TimeoutError, OSError):
-        log.info("llm stream model=%s seconds=%.1f error=connection lost", model, time.time() - started)
-        out.put((index, "error", LLMError("Could not reach Gemini", retryable=True)))
-
-
-def generate_stream(prompt: str, system: str | None = None, temperature: float = 0.2):
-    body = build_body(prompt, system, temperature)
-    models = model_chain()
-    out: queue.Queue = queue.Queue()
-    stops = [threading.Event() for _ in models]
-    started = 0
-    finished: set[int] = set()
-    winner: int | None = None
-    last: LLMError | None = None
-
-    def launch() -> None:
-        nonlocal started
-        index = started
-        timeout = PRIMARY_TIMEOUT if index == 0 else FALLBACK_TIMEOUT
-        threading.Thread(
-            target=stream_worker,
-            args=(index, models[index], body, timeout, out, stops[index]),
-            daemon=True,
-        ).start()
-        started += 1
-
-    launch()
-    try:
-        while True:
-            wait = HEDGE_AFTER if winner is None and started < len(models) else None
-            try:
-                index, kind, value = out.get(timeout=wait)
-            except queue.Empty:
-                launch()
-                continue
-            if winner is not None and index != winner:
-                continue
-            if kind == "delta":
-                if winner is None:
-                    winner = index
-                    for j, event in enumerate(stops):
-                        if j != index:
-                            event.set()
-                yield value
-                continue
-            if kind == "done" and value:
-                return
-            if winner == index:
-                raise LLMError("The connection to Gemini was interrupted. Please ask again.")
-            finished.add(index)
-            last = value if kind == "error" else LLMError("Gemini returned no answer", retryable=True)
-            if not last.retryable:
-                raise last
-            if len(finished) == started:
-                if started < len(models):
-                    launch()
-                else:
-                    raise last
-    finally:
-        for event in stops:
-            event.set()
+def generate(
+    prompt: str,
+    system: str | None = None,
+    temperature: float = 0.2,
+    metrics: RequestMetrics | None = None,
+) -> str:
+    return "".join(generate_stream(prompt, system, temperature, metrics)).strip()

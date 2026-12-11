@@ -1,5 +1,8 @@
 .env
 *.env.local
+.env.production
+*.tsbuildinfo
+/eval_results.json
 __pycache__/
 *.pyc
 .venv/

@@ -1,0 +1,85 @@
+services:
+  db:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-askrepo}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB:-askrepo}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./db/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+    restart: unless-stopped
+
+  backend:
+    build: ./backend
+    environment: &app-environment
+      DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:?Set GEMINI_API_KEY}
+      GEMINI_MODEL: ${GEMINI_MODEL:-gemini-2.5-flash}
+      GEMINI_FALLBACK_MODELS: ${GEMINI_FALLBACK_MODELS:-gemini-3.1-flash-lite,gemini-3.6-flash}
+      GEMINI_PRICES: ${GEMINI_PRICES:-}
+      GITHUB_TOKEN: ${GITHUB_TOKEN:-}
+      QUESTION_RATE_LIMIT: ${QUESTION_RATE_LIMIT:-30}
+      INDEX_RATE_LIMIT: ${INDEX_RATE_LIMIT:-4}
+    volumes:
+      - api-models:/app/.model_cache
+    depends_on:
+      db:
+        condition: service_healthy
+    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers", "--forwarded-allow-ips", "*"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import json, urllib.request; assert json.load(urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=4))['status'] == 'ok'"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+    restart: unless-stopped
+
+  worker:
+    build: ./backend
+    environment: *app-environment
+    volumes:
+      - worker-models:/app/.model_cache
+    depends_on:
+      backend:
+        condition: service_healthy
+    command: ["python", "-u", "-m", "app.worker"]
+    restart: unless-stopped
+
+  frontend:
+    build:
+      context: ./frontend
+      target: production
+    environment:
+      BACKEND_URL: http://backend:8000
+      TRUST_ASKREPO_PROXY: "true"
+    depends_on:
+      backend:
+        condition: service_healthy
+    restart: unless-stopped
+
+  proxy:
+    image: caddy:2-alpine
+    environment:
+      ASKREPO_SITE_ADDRESS: ${ASKREPO_SITE_ADDRESS:-:80}
+    ports:
+      - "${ASKREPO_BIND_ADDRESS:-0.0.0.0}:${ASKREPO_HTTP_PORT:-80}:80"
+      - "${ASKREPO_BIND_ADDRESS:-0.0.0.0}:${ASKREPO_HTTPS_PORT:-443}:443"
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on:
+      - frontend
+    restart: unless-stopped
+
+volumes:
+  pgdata:
+  api-models:
+  worker-models:
+  caddy-data:
+  caddy-config:

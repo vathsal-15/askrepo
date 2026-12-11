@@ -3,7 +3,12 @@ export type Repo = {
   owner: string;
   name: string;
   url: string;
-  head_sha: string;
+  head_sha: string | null;
+  default_branch: string | null;
+  indexed_at: string | null;
+  ready: boolean;
+  file_index_version: number;
+  can_remove: boolean;
   commits: number;
   pull_requests: number;
   issues: number;
@@ -14,20 +19,66 @@ export type Job = {
   url: string;
   status: "queued" | "running" | "done" | "failed";
   progress: string | null;
+  progress_percent: number;
   error: string | null;
-  created_at: string;
-  updated_at: string;
-  repo_id?: number | null;
+  repo_id: number | null;
 };
 
-export type Source = { n: number; kind: string; title: string; url: string };
+export const sourceLabels = {
+  commit: "Commit",
+  pr: "Pull request",
+  issue: "Issue",
+  code: "Code",
+  doc: "Documentation",
+  overview: "Repository overview",
+};
+
+export type SourceKind = keyof typeof sourceLabels;
+export type Preview = {
+  kind: SourceKind | "diff";
+  title: string | null;
+  path: string | null;
+  language: string | null;
+  start_line: number | null;
+  end_line: number | null;
+  content: string;
+};
+export type Source = { n: number; kind: SourceKind | "diff"; title: string | null; url: string | null; preview?: Preview | null };
+
+export const MAX_CONTEXT_PINS = 5;
+export type ContextPin = { kind: "file" | "answer" | "note"; title: string; text?: string };
+export type VersionPair = { base: string; head: string };
+export type Release = { tag: string; name: string };
+export type Version = { sha: string; message: string; authored_at: string | null };
+export type Comparison = VersionPair & {
+  url: string;
+  status: string;
+  ahead_by: number;
+  behind_by: number;
+  file_limit_reached: boolean;
+  files: { path: string; previous_path: string | null; status: string; additions: number; deletions: number; has_patch: boolean }[];
+};
+export type Freshness = { branch: string; indexed_sha: string | null; latest_sha: string; up_to_date: boolean };
+
+export function sourceLabel(kind: Source["kind"]) {
+  return kind === "diff" ? "Comparison diff" : sourceLabels[kind] || "Source";
+}
+export type Filters = {
+  kinds?: SourceKind[];
+  author?: string;
+  path?: string;
+  since?: string;
+  until?: string;
+};
 
 export type Answer = {
   answer: string;
   grounded: boolean;
   off_topic: boolean;
+  conversation_context?: boolean;
+  comparison?: VersionPair;
   sources: Source[];
-  route: "rag" | "who";
+  route: "search" | "sql";
   cached: boolean;
 };
 
@@ -38,65 +89,97 @@ export type StreamEvent =
   | { type: "error"; message: string };
 
 export class ApiError extends Error {
-  status: number;
-
-  constructor(message: string, status: number) {
+  constructor(message: string, public status: number) {
     super(message);
-    this.status = status;
   }
 }
 
-async function failure(res: Response): Promise<ApiError> {
-  let message = `Request failed (${res.status})`;
+async function request(path: string, init?: RequestInit): Promise<Response> {
+  let res: Response;
   try {
-    const body = await res.json();
-    if (typeof body.detail === "string") message = body.detail;
-    else if (Array.isArray(body.detail) && body.detail[0]?.msg) message = body.detail[0].msg;
-  } catch {}
-  return new ApiError(message, res.status);
+    res = await fetch("/api" + path, init);
+  } catch (error) {
+    if (init?.signal?.aborted) throw error;
+    throw new ApiError("Can't reach AskRepo. Check your connection and try again.", 0);
+  }
+  if (res.ok) return res;
+  let message = "Request failed (" + res.status + ").";
+  const body = await res.json().catch(() => null);
+  if (typeof body?.detail === "string") message = body.detail;
+  if (Array.isArray(body?.detail) && body.detail[0]?.msg) message = body.detail[0].msg;
+  throw new ApiError(message, res.status);
 }
 
 async function json<T>(path: string, init?: RequestInit): Promise<T> {
-  let res: Response;
-  try {
-    res = await fetch(`/api${path}`, init);
-  } catch {
-    throw new ApiError("Can't reach the server. Is the backend running?", 0);
-  }
-  if (!res.ok) throw await failure(res);
-  return res.json();
+  return (await request(path, init)).json();
 }
 
-export const listRepos = () => json<Repo[]>("/repos", { cache: "no-store" });
-
-export const startIndexing = (url: string) =>
-  json<{ job_id: number }>("/repos", {
+function post(body: object): RequestInit {
+  return {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ url }),
-  });
+    body: JSON.stringify(body),
+  };
+}
 
-export const getJob = (id: number) => json<Job>(`/jobs/${id}`, { cache: "no-store" });
+type ChatTurn = { question: string; answer: Answer };
+
+function withHistory(payload: object, turns: ChatTurn[]) {
+  const history: { question: string; answer?: string; sources?: string[] }[] = [];
+  const encoder = new TextEncoder();
+  for (const turn of turns.slice(-4).reverse()) {
+    const entry = {
+      question: turn.question,
+      answer: turn.answer.grounded || turn.answer.conversation_context
+        ? Array.from(turn.answer.answer).slice(0, 720).join("")
+        : "",
+      sources: turn.answer.sources.flatMap((source) => {
+        const url = githubLink(source.url);
+        return url && url.length <= 480 ? [url] : [];
+      }).slice(0, 3),
+    };
+    if (encoder.encode(JSON.stringify({ ...payload, history: [entry, ...history] })).length > 24 * 1024) {
+      const questionOnly = { question: entry.question };
+      if (encoder.encode(JSON.stringify({ ...payload, history: [questionOnly, ...history] })).length > 24 * 1024) break;
+      history.unshift(questionOnly);
+    } else {
+      history.unshift(entry);
+    }
+  }
+  return { ...payload, history };
+}
+
+export const listRepos = (signal?: AbortSignal) =>
+  json<Repo[]>("/repos", { cache: "no-store", signal });
+
+export const startIndexing = (url: string) =>
+  json<{ job_id: number }>("/repos", post({ url }));
+
+export async function removeRepository(id: number): Promise<void> {
+  await request("/repos/" + id, { method: "DELETE" });
+}
+
+export const getJob = (id: number, signal?: AbortSignal) =>
+  json<Job>("/jobs/" + id, { cache: "no-store", signal });
 
 export async function askStream(
   repoId: number,
   question: string,
+  filters: Filters,
+  history: ChatTurn[],
+  pins: ContextPin[],
+  comparison: VersionPair | undefined,
   onEvent: (event: StreamEvent) => void,
-  signal?: AbortSignal,
+  signal: AbortSignal,
 ): Promise<void> {
-  let res: Response;
-  try {
-    res = await fetch("/api/ask/stream", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ repo_id: repoId, question }),
-      signal,
-    });
-  } catch (err) {
-    if (signal?.aborted) return;
-    throw new ApiError("Can't reach the server. Is the backend running?", 0);
-  }
-  if (!res.ok) throw await failure(res);
+  const res = await request("/ask/stream", {
+    ...post(withHistory({
+      repo_id: repoId, question, ...filters,
+      pins: pins.map(({ kind, title, text }) => ({ kind, title, text })),
+      comparison,
+    }, history)),
+    signal,
+  });
   if (!res.body) throw new ApiError("The server sent no response.", res.status);
   const reader = res.body.getReader();
   const decoder = new TextDecoder();
@@ -106,21 +189,69 @@ export async function askStream(
       const { value, done } = await reader.read();
       if (done) break;
       buffer += decoder.decode(value, { stream: true });
-      let cut = buffer.indexOf("\n\n");
-      while (cut !== -1) {
-        const block = buffer.slice(0, cut);
-        buffer = buffer.slice(cut + 2);
-        for (const line of block.split("\n")) {
-          if (!line.startsWith("data:")) continue;
-          try {
-            onEvent(JSON.parse(line.slice(5).trim()) as StreamEvent);
-          } catch {}
+      let end = /\r?\n\r?\n/.exec(buffer);
+      while (end) {
+        const frame = buffer.slice(0, end.index);
+        buffer = buffer.slice(end.index + end[0].length);
+        const data = frame.split(/\r?\n/)
+          .filter((line) => line.startsWith("data:"))
+          .map((line) => line.slice(5).trimStart())
+          .join("\n");
+        if (data) {
+          const event = JSON.parse(data) as StreamEvent;
+          onEvent(event);
+          if (event.type === "final" || event.type === "error") return;
         }
-        cut = buffer.indexOf("\n\n");
+        end = /\r?\n\r?\n/.exec(buffer);
       }
     }
-  } catch (err) {
-    if (signal?.aborted) return;
-    throw new ApiError("The connection was interrupted. Please ask again.", 0);
+    throw new ApiError("The connection ended before the answer finished. Try again.", 0);
+  } finally {
+    await reader.cancel().catch(() => {});
   }
 }
+
+export function githubLink(value: string | null): string | undefined {
+  if (!value) return undefined;
+  try {
+    const url = new URL(value);
+    if (url.origin === "https://github.com") return url.href;
+  } catch {}
+}
+
+export const getSourcePreview = (repoId: number, url: string, signal: AbortSignal) =>
+  json<Preview>("/repos/" + repoId + "/files/source?" + new URLSearchParams({ url }), { signal });
+
+export const listVersions = (repoId: number, signal: AbortSignal) =>
+  json<Version[]>("/repos/" + repoId + "/versions", { signal });
+
+export const listReleases = (repoId: number, signal: AbortSignal) =>
+  json<Release[]>("/repos/" + repoId + "/releases", { signal });
+
+export const compareVersions = (repoId: number, pair: VersionPair, signal: AbortSignal) =>
+  json<Comparison>("/repos/" + repoId + "/compare?" + new URLSearchParams(pair), { signal });
+
+export const checkFreshness = (repoId: number, signal: AbortSignal) =>
+  json<Freshness>("/repos/" + repoId + "/freshness", { signal, cache: "no-store" });
+
+export type FileChange = {
+  sha: string;
+  author: string | null;
+  date: string | null;
+  message: string;
+  path: string;
+  previous_path: string | null;
+  change_type: string | null;
+  additions: number | null;
+  deletions: number | null;
+  url: string;
+};
+
+export const listFiles = (repoId: number, q: string, signal: AbortSignal) =>
+  json<{ path: string }[]>("/repos/" + repoId + "/files?" + new URLSearchParams({ q }), { signal });
+
+export const getFileHistory = (repoId: number, path: string, offset: number, signal: AbortSignal) =>
+  json<{ changes: FileChange[]; next_offset: number | null }>(
+    "/repos/" + repoId + "/files/history?" + new URLSearchParams({ path, offset: String(offset) }),
+    { signal },
+  );

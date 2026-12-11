@@ -1,12 +1,11 @@
 import os
-import shutil
 import subprocess
 from pathlib import Path
 
 from .validation import canonical_url
 
-CLONE_ROOT = Path("/tmp/askrepo_clones")
-MAX_COMMITS = 5000
+MAX_COMMITS = int(os.environ.get("ASKREPO_MAX_COMMITS", "5000"))
+MAX_FILE_BYTES = 2 * 1024 * 1024
 CLONE_TIMEOUT = 300
 GIT_TIMEOUT = 60
 
@@ -42,28 +41,23 @@ def run_git(args: list[str], cwd: Path | None = None, timeout: int = GIT_TIMEOUT
     return result.stdout.strip()
 
 
-def clone_repo(owner: str, name: str) -> dict:
-    dest = CLONE_ROOT / f"{owner}__{name}"
-    if dest.exists():
-        shutil.rmtree(dest, ignore_errors=True)
-    CLONE_ROOT.mkdir(parents=True, exist_ok=True)
+def clone_repo(owner: str, name: str, dest: Path) -> dict:
+    run_git(
+        [
+            "clone", f"--filter=blob:limit={MAX_FILE_BYTES + 1}", "--no-checkout", "--no-tags", "--single-branch",
+            f"--depth={MAX_COMMITS + 1}",
+            canonical_url(owner, name) + ".git", str(dest),
+        ],
+        timeout=CLONE_TIMEOUT,
+    )
     try:
-        run_git(
-            [
-                "clone", "--filter=blob:none", "--no-checkout",
-                "--no-tags", "--single-branch",
-                canonical_url(owner, name) + ".git", str(dest),
-            ],
-            timeout=CLONE_TIMEOUT,
-        )
-        count = int(run_git(["rev-list", "--count", "HEAD"], cwd=dest))
-        if count > MAX_COMMITS:
-            raise CloneError(f"Repository has {count} commits, limit is {MAX_COMMITS}")
-        head_sha = run_git(["rev-parse", "HEAD"], cwd=dest)
-        branch = run_git(["symbolic-ref", "--short", "HEAD"], cwd=dest)
-    except Exception:
-        shutil.rmtree(dest, ignore_errors=True)
-        raise
+        head_sha = run_git(["rev-parse", "--verify", "HEAD"], cwd=dest)
+    except CloneError as exc:
+        raise CloneError("Repository is empty. Push a commit before indexing.") from exc
+    count = int(run_git(["rev-list", "--count", "HEAD"], cwd=dest))
+    if count > MAX_COMMITS:
+        raise CloneError(f"Repository history exceeds the {MAX_COMMITS}-commit limit")
+    branch = run_git(["symbolic-ref", "--short", "HEAD"], cwd=dest)
     return {
         "path": str(dest),
         "head_sha": head_sha,

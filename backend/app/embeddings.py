@@ -1,4 +1,6 @@
-from fastembed import TextEmbedding
+import os
+
+TEXT_SEARCH_ONLY = os.environ.get("ASKREPO_TEXT_SEARCH_ONLY") == "1"
 
 MODEL_NAME = "BAAI/bge-small-en-v1.5"
 DIM = 384
@@ -7,7 +9,9 @@ CACHE_DIR = "/app/.model_cache"
 _model = None
 
 
-def get_model() -> TextEmbedding:
+def get_model():
+    from fastembed import TextEmbedding
+
     global _model
     if _model is None:
         _model = TextEmbedding(model_name=MODEL_NAME, cache_dir=CACHE_DIR)

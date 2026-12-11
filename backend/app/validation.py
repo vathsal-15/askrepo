@@ -15,10 +15,16 @@ def parse_github_url(raw: str) -> tuple[str, str]:
         raise InvalidRepoUrl("URL is empty or too long")
     if not raw.startswith(("http://", "https://")):
         raw = "https://" + raw
-    parsed = urlparse(raw)
+    if any(char.isspace() for char in raw):
+        raise InvalidRepoUrl("URLs cannot contain whitespace")
+    try:
+        parsed = urlparse(raw)
+        port = parsed.port
+    except ValueError as exc:
+        raise InvalidRepoUrl("Invalid GitHub URL") from exc
     if parsed.scheme not in ("http", "https"):
         raise InvalidRepoUrl("Only http(s) URLs are allowed")
-    if parsed.username or parsed.password or parsed.port:
+    if parsed.username is not None or parsed.password is not None or port is not None:
         raise InvalidRepoUrl("Credentials and ports are not allowed")
     if (parsed.hostname or "").lower() not in ("github.com", "www.github.com"):
         raise InvalidRepoUrl("Only github.com repositories are supported")

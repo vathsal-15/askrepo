@@ -2,11 +2,11 @@ import os
 import re
 import subprocess
 import time
+from collections.abc import Callable
 
 import psycopg
 
 from .clone import CloneError
-from .config import settings
 from .validation import canonical_url
 
 MAX_FILES_PER_COMMIT = 200
@@ -43,6 +43,7 @@ def parse_patch(patch: str) -> list[dict]:
         match = re.match(r"a/(.+) b/(.+)$", lines[0])
         path = match.group(2) if match else lines[0]
         change = "modified"
+        previous_path = None
         start = None
         for i in range(1, len(lines)):
             line = lines[i]
@@ -53,6 +54,8 @@ def parse_patch(patch: str) -> list[dict]:
                 change = "added"
             elif line.startswith("deleted file mode"):
                 change = "deleted"
+            elif line.startswith("rename from "):
+                previous_path = line[len("rename from "):]
             elif line.startswith("rename to "):
                 change = "renamed"
                 path = line[len("rename to "):]
@@ -60,7 +63,7 @@ def parse_patch(patch: str) -> list[dict]:
                 path = line[len("+++ b/"):]
             elif line.startswith("--- a/") and change == "deleted":
                 path = line[len("--- a/"):]
-        if start is None and change != "renamed":
+        if start is None and change == "modified":
             continue
         if is_noise(path):
             continue
@@ -68,6 +71,7 @@ def parse_patch(patch: str) -> list[dict]:
         files.append(
             {
                 "path": clean(path),
+                "previous_path": clean(previous_path) if previous_path else None,
                 "change_type": change,
                 "additions": sum(1 for l in body if l.startswith("+")),
                 "deletions": sum(1 for l in body if l.startswith("-")),
@@ -84,6 +88,7 @@ def iter_records(repo_path: str):
         "git",
         "-c", "core.hooksPath=/dev/null",
         "-c", "core.symlinks=false",
+        "-c", "core.quotePath=false",
         "-c", "protocol.allow=never",
         "-c", "protocol.https.allow=always",
         "log", "HEAD", "-p", "-M", "--no-color", "--no-ext-diff", "--no-textconv",
@@ -113,56 +118,62 @@ def iter_records(repo_path: str):
         raise CloneError("git log failed")
 
 
-def ingest_commits(owner: str, name: str, info: dict) -> dict:
+def ingest_commits(
+    conn: psycopg.Connection, owner: str, name: str, info: dict,
+    report: Callable[[int, int], None],
+) -> dict:
     url = canonical_url(owner, name)
+    existing = conn.execute("SELECT url FROM repos WHERE lower(url) = lower(%s) ORDER BY id LIMIT 1", (url,)).fetchone()
+    if existing:
+        url = existing[0]
     commits = 0
     files = 0
-    with psycopg.connect(settings.database_url) as conn:
-        with conn.cursor() as cur:
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            INSERT INTO repos (owner, name, url, head_sha, default_branch)
+            VALUES (%s, %s, %s, %s, %s)
+            ON CONFLICT (url) DO UPDATE
+            SET head_sha = EXCLUDED.head_sha,
+                default_branch = EXCLUDED.default_branch
+            RETURNING id
+            """,
+            (owner, name, url, info["head_sha"], info["default_branch"]),
+        )
+        repo_id = cur.fetchone()[0]
+        cur.execute("DELETE FROM commits WHERE repo_id = %s", (repo_id,))
+        for record in iter_records(info["path"]):
+            parts = record.split("\x1f", 5)
+            if len(parts) != 6:
+                continue
+            sha, author, email, date, message, patch = parts
             cur.execute(
                 """
-                INSERT INTO repos (owner, name, url, head_sha, default_branch)
-                VALUES (%s, %s, %s, %s, %s)
-                ON CONFLICT (url) DO UPDATE
-                SET head_sha = EXCLUDED.head_sha,
-                    default_branch = EXCLUDED.default_branch
+                INSERT INTO commits
+                  (repo_id, sha, author_name, author_email, authored_at, message)
+                VALUES (%s, %s, %s, %s, %s, %s)
+                ON CONFLICT (repo_id, sha) DO NOTHING
                 RETURNING id
                 """,
-                (owner, name, url, info["head_sha"], info["default_branch"]),
+                (repo_id, sha.strip(), clean(author), clean(email), date, clean(message.strip())),
             )
-            repo_id = cur.fetchone()[0]
-            cur.execute("DELETE FROM commits WHERE repo_id = %s", (repo_id,))
-            for record in iter_records(info["path"]):
-                parts = record.split("\x1f", 5)
-                if len(parts) != 6:
-                    continue
-                sha, author, email, date, message, patch = parts
-                cur.execute(
+            row = cur.fetchone()
+            if row is None:
+                continue
+            commits += 1
+            parsed = parse_patch(patch)
+            if parsed:
+                cur.executemany(
                     """
-                    INSERT INTO commits
-                      (repo_id, sha, author_name, author_email, authored_at, message)
-                    VALUES (%s, %s, %s, %s, %s, %s)
-                    ON CONFLICT (repo_id, sha) DO NOTHING
-                    RETURNING id
+                    INSERT INTO commit_files
+                      (commit_id, path, previous_path, change_type, additions, deletions, diff)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s)
                     """,
-                    (repo_id, sha.strip(), clean(author), clean(email), date, clean(message.strip())),
+                    [
+                        (row[0], f["path"], f["previous_path"], f["change_type"], f["additions"], f["deletions"], f["diff"])
+                        for f in parsed
+                    ],
                 )
-                row = cur.fetchone()
-                if row is None:
-                    continue
-                commits += 1
-                parsed = parse_patch(patch)
-                if parsed:
-                    cur.executemany(
-                        """
-                        INSERT INTO commit_files
-                          (commit_id, path, change_type, additions, deletions, diff)
-                        VALUES (%s, %s, %s, %s, %s, %s)
-                        """,
-                        [
-                            (row[0], f["path"], f["change_type"], f["additions"], f["deletions"], f["diff"])
-                            for f in parsed
-                        ],
-                    )
-                    files += len(parsed)
+                files += len(parsed)
+            report(commits, info['commit_count'])
     return {"repo_id": repo_id, "commits": commits, "files": files}

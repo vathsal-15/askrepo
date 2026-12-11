@@ -1,3 +1,5 @@
+CREATE EXTENSION IF NOT EXISTS vector;
+
 CREATE TABLE IF NOT EXISTS repos (
   id SERIAL PRIMARY KEY,
   owner TEXT NOT NULL,
@@ -90,3 +92,44 @@ CREATE TABLE IF NOT EXISTS chunks (
 CREATE INDEX IF NOT EXISTS idx_chunks_repo_kind ON chunks(repo_id, kind);
 CREATE INDEX IF NOT EXISTS idx_chunks_embedding ON chunks USING hnsw (embedding vector_cosine_ops);
 CREATE INDEX IF NOT EXISTS idx_chunks_tsv ON chunks USING gin (tsv);
+ALTER TABLE repos ADD COLUMN IF NOT EXISTS index_revision BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE pull_requests ADD COLUMN IF NOT EXISTS comments TEXT;
+ALTER TABLE issues ADD COLUMN IF NOT EXISTS comments TEXT;
+ALTER TABLE commit_files ADD COLUMN IF NOT EXISTS previous_path TEXT;
+
+CREATE INDEX IF NOT EXISTS idx_commit_files_previous_path ON commit_files(previous_path);
+CREATE INDEX IF NOT EXISTS idx_jobs_url_status ON jobs(lower(url), status);
+CREATE INDEX IF NOT EXISTS idx_chunks_repo_path ON chunks(repo_id, (metadata->>'path'));
+
+CREATE TABLE IF NOT EXISTS answer_cache (
+  key TEXT PRIMARY KEY,
+  repo_id INTEGER NOT NULL REFERENCES repos(id) ON DELETE CASCADE,
+  response JSONB NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_answer_cache_repo ON answer_cache(repo_id);
+CREATE INDEX IF NOT EXISTS idx_answer_cache_created ON answer_cache(created_at);
+
+CREATE TABLE IF NOT EXISTS request_limits (
+  client_key TEXT NOT NULL,
+  bucket BIGINT NOT NULL,
+  count INTEGER NOT NULL,
+  PRIMARY KEY (client_key, bucket)
+);
+CREATE INDEX IF NOT EXISTS idx_request_limits_window ON request_limits(bucket);
+
+ALTER TABLE jobs ADD COLUMN IF NOT EXISTS progress_percent SMALLINT NOT NULL DEFAULT 0
+  CHECK (progress_percent BETWEEN 0 AND 100);
+UPDATE jobs SET progress_percent = 100 WHERE status = 'done' AND progress_percent <> 100;
+
+ALTER TABLE repos ADD COLUMN IF NOT EXISTS file_index_version SMALLINT NOT NULL DEFAULT 0;
+
+CREATE TABLE IF NOT EXISTS repo_files (
+  repo_id INTEGER NOT NULL REFERENCES repos(id) ON DELETE CASCADE,
+  path TEXT NOT NULL,
+  content_status TEXT NOT NULL,
+  PRIMARY KEY (repo_id, path)
+);
+CREATE INDEX IF NOT EXISTS idx_repo_files_lower_path ON repo_files(repo_id, lower(path));
+CREATE INDEX IF NOT EXISTS idx_repo_files_basename
+  ON repo_files(repo_id, lower(regexp_replace(path, '^.*/', '')));

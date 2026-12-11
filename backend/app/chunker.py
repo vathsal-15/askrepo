@@ -1,9 +1,9 @@
 import json
+from collections.abc import Callable
 
 import psycopg
 
-from .config import settings
-from .embeddings import embed_texts
+from .embeddings import TEXT_SEARCH_ONLY, embed_texts
 
 STORE_LIMIT = 4000
 EMBED_LIMIT = 1500
@@ -13,9 +13,10 @@ BATCH = 64
 
 
 def commit_chunk(repo_url: str, c: dict, files: list[dict]) -> dict:
-    lines = c["message"].strip().split("\n")
-    title = lines[0][:200]
-    parts = [c["message"].strip()]
+    message = (c["message"] or "").strip()
+    lines = message.split("\n")
+    title = lines[0][:200] or c["sha"][:7]
+    parts = [message]
     if files:
         parts.append("Files changed:")
         for f in files[:MAX_LISTED_FILES]:
@@ -43,12 +44,19 @@ def commit_chunk(repo_url: str, c: dict, files: list[dict]) -> dict:
     }
 
 
+def discussion_text(item: dict) -> str:
+    body = item["body"] or item["title"] or "(no description)"
+    if item.get("comments"):
+        body = body[:1000] + "\n\nDiscussion:\n" + item["comments"] + "\n\n" + body[1000:]
+    return body[:STORE_LIMIT]
+
+
 def pr_chunk(p: dict) -> dict:
     return {
         "kind": "pr",
         "ref_key": str(p["number"]),
         "title": f"PR #{p['number']}: {p['title']}"[:200],
-        "content": (p["body"] or p["title"] or "")[:STORE_LIMIT] or "(no description)",
+        "content": discussion_text(p),
         "url": p["url"],
         "metadata": {
             "number": p["number"],
@@ -65,7 +73,7 @@ def issue_chunk(i: dict) -> dict:
         "kind": "issue",
         "ref_key": str(i["number"]),
         "title": f"Issue #{i['number']}: {i['title']}"[:200],
-        "content": (i["body"] or i["title"] or "")[:STORE_LIMIT] or "(no description)",
+        "content": discussion_text(i),
         "url": i["url"],
         "metadata": {
             "number": i["number"],
@@ -80,8 +88,11 @@ def embed_text(ch: dict) -> str:
     return f"{ch['title']}\n{ch['content']}"[:EMBED_LIMIT]
 
 
-def build_chunks(repo_id: int, extra: list[dict] | None = None) -> dict:
-    with psycopg.connect(settings.database_url, row_factory=psycopg.rows.dict_row) as conn:
+def build_chunks(
+    connection: psycopg.Connection, repo_id: int, extra: list[dict],
+    report: Callable[[int, int], None],
+) -> dict:
+    with connection.cursor(row_factory=psycopg.rows.dict_row) as conn:
         repo = conn.execute("SELECT url FROM repos WHERE id = %s", (repo_id,)).fetchone()
         if repo is None:
             raise ValueError("Unknown repo")
@@ -103,24 +114,26 @@ def build_chunks(repo_id: int, extra: list[dict] | None = None) -> dict:
     chunks = [commit_chunk(repo["url"], c, files_by_commit.get(c["id"], [])) for c in commits]
     chunks += [pr_chunk(p) for p in prs]
     chunks += [issue_chunk(i) for i in issues]
-    chunks += extra or []
+    chunks += extra
+    report(0, len(chunks))
 
-    with psycopg.connect(settings.database_url) as conn:
-        conn.execute("DELETE FROM chunks WHERE repo_id = %s", (repo_id,))
+    with connection.cursor() as cursor:
+        cursor.execute("DELETE FROM chunks WHERE repo_id = %s", (repo_id,))
         for start in range(0, len(chunks), BATCH):
             batch = chunks[start:start + BATCH]
-            vectors = embed_texts([embed_text(ch) for ch in batch])
-            conn.cursor().executemany(
+            vectors = [None] * len(batch) if TEXT_SEARCH_ONLY else embed_texts([embed_text(ch) for ch in batch])
+            cursor.executemany(
                 "INSERT INTO chunks (repo_id, kind, ref_key, title, content, url, metadata, embedding) "
                 "VALUES (%s, %s, %s, %s, %s, %s, %s, %s::vector)",
                 [
                     (
                         repo_id, ch["kind"], ch["ref_key"], ch["title"], ch["content"],
-                        ch["url"], json.dumps(ch["metadata"]), str(vec),
+                        ch["url"], json.dumps(ch["metadata"]), str(vec) if vec is not None else None,
                     )
                     for ch, vec in zip(batch, vectors)
                 ],
             )
+            report(start + len(batch), len(chunks))
     return {
         "chunks": len(chunks),
         "commits": len(commits),

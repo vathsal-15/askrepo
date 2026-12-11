@@ -19,8 +19,10 @@ services:
   backend:
     build: ./backend
     env_file: .env
+    environment:
+      ALLOW_REPOSITORY_REMOVAL: "true"
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
     volumes:
       - ./backend:/app
     depends_on:
@@ -39,10 +41,13 @@ services:
     command: python -u -m app.worker
 
   frontend:
-    build: ./frontend
-    env_file: .env
+    build:
+      context: ./frontend
+      target: development
+    environment:
+      BACKEND_URL: http://backend:8000
     ports:
-      - "3000:3000"
+      - "127.0.0.1:3000:3000"
     volumes:
       - ./frontend:/app
       - /app/node_modules

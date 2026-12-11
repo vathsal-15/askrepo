@@ -1,3 +1,4 @@
+import argparse
 import json
 import re
 import sys
@@ -5,83 +6,113 @@ import time
 import urllib.error
 import urllib.request
 from pathlib import Path
+from urllib.parse import urlsplit
 
-import psycopg
-
-from .config import settings
-
-BASE = "http://localhost:8000"
 HERE = Path(__file__).parent
-PAUSE = 13
 CITE_RE = re.compile(r"\[(\d+(?:\s*,\s*\d+)*)\]")
 
 
-def post(payload):
+def request(base: str, path: str, payload: dict | None = None):
     req = urllib.request.Request(
-        BASE + "/ask",
-        data=json.dumps(payload).encode(),
+        base + path,
+        data=json.dumps(payload).encode() if payload is not None else None,
         headers={"Content-Type": "application/json"},
     )
     try:
-        with urllib.request.urlopen(req, timeout=120) as r:
-            return r.status, json.load(r)
-    except urllib.error.HTTPError as e:
-        return e.code, json.load(e)
+        with urllib.request.urlopen(req, timeout=110) as response:
+            return response.status, json.load(response)
+    except urllib.error.HTTPError as exc:
+        return exc.code, json.load(exc)
+    except (OSError, ValueError) as exc:
+        return 0, {"detail": str(exc)}
 
 
-def ask(repo_id, question):
-    for attempt in range(2):
-        status, body = post({"repo_id": repo_id, "question": question})
-        if status != 503:
-            break
-        time.sleep(30)
-    return status, body
+def matches_source(value: str, url: str) -> bool:
+    if re.fullmatch(r"/(?:issues|pull)/\d+", value):
+        return urlsplit(url).path.endswith(value)
+    return value.lower() in url.lower()
 
 
-def cited_ids(answer):
-    ids = set()
-    for group in CITE_RE.findall(answer):
-        ids.update(int(n) for n in re.split(r"\s*,\s*", group))
-    return ids
-
-
-def check(item, status, body):
-    answer = body.get("answer", "") or ""
-    sources = body.get("sources", []) or []
-    haystack = (answer + " " + " ".join(s["title"] for s in sources)).lower()
-    valid = {s["n"] for s in sources}
-    keywords = item["keywords"]
-    return {
-        "status": status == 200,
+def check(item: dict, status: int, body: dict, repo: str) -> list[str]:
+    if status != 200:
+        return [f"HTTP {status} {body.get('detail', '')}"]
+    answer = body.get("answer") or ""
+    sources = body.get("sources") or []
+    cited = {int(number) for match in CITE_RE.findall(answer) for number in match.split(",")}
+    source_ids = {source["n"] for source in sources}
+    source_urls = [urlsplit(source["url"] or "") for source in sources]
+    repo_prefix = "/" + repo.lower() + "/"
+    checks = {
         "route": body.get("route") == item["route"],
-        "grounded": body.get("grounded") == item["grounded"],
-        "off_topic": item.get("refusal_any", False) or bool(body.get("off_topic", False)) == item.get("off_topic", False),
-        "keywords": (not keywords) or any(k.lower() in haystack for k in keywords),
-        "citations": cited_ids(answer) <= valid and (item["grounded"] is False or bool(sources)),
+        "grounding": body.get("grounded") == item["grounded"],
+        "refusal": "off_topic" not in item or bool(body.get("off_topic")) == item["off_topic"],
+        "answer keywords": not item.get("keywords") or any(word.lower() in answer.lower() for word in item["keywords"]),
+        "citations": (
+            cited == source_ids
+            and len(sources) == len(source_ids)
+            and bool(source_ids) == item["grounded"]
+            and all(url.scheme == "https" and url.netloc == "github.com"
+                    and url.path.lower().startswith(repo_prefix) for url in source_urls)
+        ),
+        "expected source": not item.get("sources") or any(
+            matches_source(value, source["url"] or "")
+            for source in sources for value in item["sources"]
+        ),
     }
+    return [label for label, passed in checks.items() if not passed]
 
 
-def main():
-    name = sys.argv[1] if len(sys.argv) > 1 else "markupsafe"
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Evaluate answers against the indexed MarkupSafe repository.")
+    parser.add_argument("--base-url", default="http://localhost:8000")
+    parser.add_argument("--pause", type=float, default=2.1, help="Minimum interval between requests in seconds.")
+    parser.add_argument("--output", type=Path, default=Path("eval_results.json"))
+    parser.add_argument("--min-pass", type=float, default=0.0, help="Minimum required pass fraction from 0 to 1.")
+    args = parser.parse_args()
+    base = args.base_url.rstrip("/")
+    repo = "pallets/markupsafe"
+    status, repos = request(base, "/repos")
+    if status != 200:
+        parser.error(f"Could not list repositories (HTTP {status}).")
+    found = next((row for row in repos if f"{row['owner']}/{row['name']}".lower() == repo and row["ready"]), None)
+    if found is None:
+        parser.error("Index pallets/markupsafe before running the evaluation.")
+
     items = json.loads((HERE / "eval_questions.json").read_text(encoding="utf-8"))
-    with psycopg.connect(settings.database_url) as conn:
-        repo_id = conn.execute("SELECT id FROM repos WHERE name = %s", (name,)).fetchone()[0]
     results = []
     for i, item in enumerate(items, 1):
-        started = time.time()
-        status, body = ask(repo_id, item["q"])
-        checks = check(item, status, body)
-        passed = all(checks.values())
-        failed = [k for k, v in checks.items() if not v]
-        elapsed = round(time.time() - started, 1)
-        print(f"{i:>2} {'PASS' if passed else 'FAIL'} {elapsed:>5}s {item['q'][:60]}" + ("" if passed else f"  -> {failed}"), flush=True)
-        results.append({**item, "passed": passed, "failed": failed, "seconds": elapsed, "answer": body.get("answer"), "route_seen": body.get("route"), "grounded_seen": body.get("grounded"), "off_topic_seen": body.get("off_topic", False)})
-        if body.get("route") == "rag" and i < len(items):
-            time.sleep(PAUSE)
-    total = sum(r["passed"] for r in results)
-    rag_times = [r["seconds"] for r in results if r["route_seen"] == "rag"]
-    print(f"\n{total}/{len(results)} passed | avg answer time: {round(sum(rag_times) / max(len(rag_times), 1), 1)}s")
-    (HERE / "eval_results.json").write_text(json.dumps(results, indent=2), encoding="utf-8")
+        started = time.perf_counter()
+        payload = {"repo_id": found["id"], "question": item["q"], **item.get("filters", {})}
+        status, body = request(base, "/ask", payload)
+        if status == 503:
+            time.sleep(3)
+            status, body = request(base, "/ask", payload)
+        failed = check(item, status, body, repo)
+        elapsed = time.perf_counter() - started
+        outcome = "PASS" if not failed else "FAIL"
+        print(f"{i:>2} {outcome} {elapsed:5.1f}s {item['q']}", end="", flush=True)
+        print(f" ({', '.join(failed)})" if failed else "", flush=True)
+        results.append({
+            "question": item["q"], "status": status, "passed": not failed, "failed": failed,
+            "seconds": round(elapsed, 3), "answer": body.get("answer"), "route": body.get("route"),
+            "cached": body.get("cached", False), "sources": body.get("sources", []),
+        })
+        if i < len(items):
+            time.sleep(max(0, args.pause - elapsed))
+
+    passed = sum(result["passed"] for result in results)
+    errors = sum(result["status"] != 200 for result in results)
+    live = [result["seconds"] for result in results
+            if result["status"] == 200 and result["route"] == "search" and not result["cached"]]
+    report = {
+        "repo": repo, "head_sha": found["head_sha"], "passed": passed, "total": len(results),
+        "request_errors": errors, "uncached_search_mean_seconds": round(sum(live) / len(live), 3) if live else None,
+        "results": results,
+    }
+    print(f"\n{passed}/{len(results)} passed, {errors} request errors. Results in {args.output}.")
+    args.output.write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
+    return int(errors > 0 or passed / len(results) < args.min_pass)
 
 
-main()
+if __name__ == "__main__":
+    sys.exit(main())

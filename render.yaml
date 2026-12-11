@@ -1,0 +1,27 @@
+services:
+  - name: askrepo-api
+    type: web
+    runtime: docker
+    rootDir: backend
+    region: singapore
+    plan: free
+    dockerCommand: python -m app.render_demo
+    healthCheckPath: /health
+    envVars:
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: GITHUB_TOKEN
+        sync: false
+      - key: DATABASE_URL
+        fromDatabase:
+          name: askrepo-db
+          property: connectionString
+      - key: ASKREPO_PROXY_TOKEN
+        generateValue: true
+
+databases:
+  - name: askrepo-db
+    region: singapore
+    postgresMajorVersion: "16"
+    plan: free
+    ipAllowList: []
