@@ -94,20 +94,59 @@ export class ApiError extends Error {
   }
 }
 
+let lastSuccess = 0;
+
+function pause(ms: number, signal?: AbortSignal | null) {
+  return new Promise<void>((resolve, reject) => {
+    signal?.throwIfAborted();
+    const abort = () => {
+      clearTimeout(timer);
+      reject(signal?.reason);
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", abort);
+      resolve();
+    }, ms);
+    signal?.addEventListener("abort", abort, { once: true });
+  });
+}
+
 async function request(path: string, init?: RequestInit): Promise<Response> {
-  let res: Response;
-  try {
-    res = await fetch("/api" + path, init);
-  } catch (error) {
-    if (init?.signal?.aborted) throw error;
-    throw new ApiError("Can't reach AskRepo. Check your connection and try again.", 0);
+  const read = !init?.method || init.method === "GET";
+  const delays = [2000, 4000, 8000, 12000, 15000, 15000];
+  const deadline = Date.now() + 75000;
+  for (let attempt = 0; ; attempt++) {
+    let res: Response;
+    try {
+      const timeout = AbortSignal.timeout(Math.max(1, deadline - Date.now()));
+      const signal = read && init?.signal ? AbortSignal.any([init.signal, timeout]) : read ? timeout : init?.signal;
+      res = await fetch("/api" + path, { ...init, signal });
+    } catch (error) {
+      if (init?.signal?.aborted) throw error;
+      throw new ApiError("Can't reach AskRepo. Check your connection and try again.", 0);
+    }
+    if (res.ok) {
+      lastSuccess = Date.now();
+      return res;
+    }
+    const gateway = [502, 503, 504].includes(res.status);
+    const body = await res.json().catch(() => null);
+    // Preserve specific API errors such as a GitHub comparison failure.
+    const unavailable = gateway && (!body?.detail || body.detail === "AskRepo's API is temporarily unavailable.");
+    if (unavailable) {
+      lastSuccess = 0;
+      const delay = delays[attempt];
+      if (read && delay !== undefined && Date.now() + delay < deadline) {
+        await pause(delay, init?.signal);
+        continue;
+      }
+      throw new ApiError("AskRepo is temporarily unavailable. Please try again in a moment.", res.status);
+    }
+    let message = "Request failed (" + res.status + ").";
+    if (typeof body?.detail === "string") message = body.detail;
+    if (Array.isArray(body?.detail) && body.detail[0]?.msg) message = body.detail[0].msg;
+    throw new ApiError(message, res.status);
   }
-  if (res.ok) return res;
-  let message = "Request failed (" + res.status + ").";
-  const body = await res.json().catch(() => null);
-  if (typeof body?.detail === "string") message = body.detail;
-  if (Array.isArray(body?.detail) && body.detail[0]?.msg) message = body.detail[0].msg;
-  throw new ApiError(message, res.status);
 }
 
 async function json<T>(path: string, init?: RequestInit): Promise<T> {
@@ -171,7 +210,15 @@ export async function askStream(
   comparison: VersionPair | undefined,
   onEvent: (event: StreamEvent) => void,
   signal: AbortSignal,
+  onChecking?: (checking: boolean) => void,
 ): Promise<void> {
+  const checking = Date.now() - lastSuccess > 10 * 60 * 1000;
+  onChecking?.(checking);
+  if (checking) {
+    await json("/health", { cache: "no-store", signal });
+    signal.throwIfAborted();
+    onChecking?.(false);
+  }
   const res = await request("/ask/stream", {
     ...post(withHistory({
       repo_id: repoId, question, ...filters,

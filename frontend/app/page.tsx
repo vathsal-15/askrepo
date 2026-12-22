@@ -64,6 +64,7 @@ export default function Home() {
   const [question, setQuestion] = useState("");
   const [filters, setFilters] = useState<Filters>({});
   const [draft, setDraft] = useState<Draft | null>(null);
+  const [checking, setChecking] = useState(false);
   const [askError, setAskError] = useState("");
   const [historyAction, setHistoryAction] = useState<HistoryAction | null>(null);
   const [historyBusy, setHistoryBusy] = useState(false);
@@ -355,7 +356,7 @@ export default function Home() {
           setAskError(message.message);
           setQuestion((current) => current || text);
         }
-      }, controller.signal);
+      }, controller.signal, setChecking);
     } catch (error) {
       if (!controller.signal.aborted) {
         setAskError(errorMessage(error));
@@ -388,7 +389,7 @@ export default function Home() {
         }}
         close={() => navigation.current?.close()} url={url} setUrl={setUrl}
         submit={indexRepository} working={submitting || jobId !== null} job={job}
-        error={indexError} listError={listError} retryList={() => void loadRepos()}
+        error={indexError} listError={listError} retryList={() => { setLoading(true); setListError(""); void loadRepos(); }}
         currentChat={activeChat} historyNotice={historyNotice} requestHistoryAction={requestHistoryAction}
       />
       </dialog>
@@ -479,7 +480,7 @@ export default function Home() {
                 }}>
                   Add GitHub repository
                 </button>
-                {loading && <p role="status">Loading repositories…</p>}
+                {loading && <p role="status">Loading repositories... The server may take a minute to wake up.</p>}
               </div>
             )}
             {repo && !repo.ready && (
@@ -518,7 +519,7 @@ export default function Home() {
                     <h3>AskRepo</h3>
                     <span className="stream-status" role="status">
                       <span className="stream-indicator" aria-hidden="true"><i /><i /><i /></span>
-                      {draft.text ? "Writing answer" : "Finding relevant context"}
+                      {checking ? "Connecting to AskRepo..." : draft.text ? "Writing answer" : "Finding relevant context"}
                     </span>
                   </div>
                   {draft.text && <StreamingAnswer text={draft.text} onReveal={scrollToLatest} />}
