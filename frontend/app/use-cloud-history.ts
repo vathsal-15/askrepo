@@ -2,10 +2,10 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiError, workspaceRequest } from "../lib/api";
 import type { ChatHistory, RepoChats } from "../lib/chat-history";
 
-type Snapshot = { revision: number; history: ChatHistory };
+type Snapshot = { linked: boolean; revision: number; history: ChatHistory };
 
 // The parent remounts this hook on every account change.
-export function useCloudHistory(subject?: string) {
+export function useCloudHistory(subject: string | undefined, onLinked: (linked: boolean) => void) {
   const [history, setHistory] = useState<ChatHistory>({});
   const [ready, setReady] = useState(false);
   const [notice, setNotice] = useState("");
@@ -25,6 +25,7 @@ export function useCloudHistory(subject?: string) {
       if (!dirty.current) {
         const saved = await workspaceRequest<Snapshot>(subject, signal);
         if (signal.aborted) return;
+        onLinked(!!saved.linked);
         // A local edit during this read must still use the old revision.
         if (!dirty.current && saved.revision > revision.current) {
           revision.current = saved.revision;
@@ -53,7 +54,7 @@ export function useCloudHistory(subject?: string) {
     } finally {
       if (!signal.aborted) busy.current = false;
     }
-  }, [subject]);
+  }, [subject, onLinked]);
 
   useEffect(() => {
     if (!subject) return;

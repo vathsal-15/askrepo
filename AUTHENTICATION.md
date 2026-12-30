@@ -36,7 +36,7 @@ Optional local index removal requires ALLOW_REPOSITORY_REMOVAL=true and ASKREPO_
 
 ## Storage and identity
 
-Google and GitHub are separate identities even if emails match. The signed session lasts up to seven days between renewals. Auth.js verifies the session in Next.js. The proxy discards browser identity headers and supplies its own verified user ID to FastAPI using the shared server token.
+To share chats, open the greeting in the header and connect the other provider once. Both providers must verify the same address (GitHub uses the primary email). Complete the second sign-in within ten minutes. Existing chats and pins are combined in one transaction. Future sign-ins use the paired provider IDs, so a change of email cannot grant access to a new provider identity. There is no self-service unlink option. The signed session lasts up to seven days between renewals. Auth.js verifies the session in Next.js. The proxy discards browser identity headers and supplies its own verified user ID to FastAPI using the shared server token.
 
 Chats and pins sync after edits and reload on focus. Each account has a 3 MiB snapshot limit. A conflicting update is rejected. Copy any unsaved text before reloading. Old browser-only chats remain in local storage and are not automatically associated with an account. Database retention applies to cloud chats. Back up important data before any free database expires.
 

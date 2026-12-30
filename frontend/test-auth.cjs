@@ -39,7 +39,23 @@ async function test() {
     assert.equal((await (await api("workspace", headers)).json()).user, "google:123");
     assert.equal((await api("workspace", {...headers, "x-workspace": "github:123"})).status, 403);
     assert.equal((await api("repos", {...headers, origin: "https://elsewhere.invalid"}, "POST")).status, 403);
-    console.log("Authentication smoke checks passed");
+    const link = (token, body, ticket = "") => fetch(site + "/api/connect", {
+      method: "POST", body: JSON.stringify(body), headers: { origin: site,
+        cookie: "next-auth.session-token=" + token + "; " + ticket, "content-type": "application/json" },
+    });
+    const begin = { action: "begin", subject: "google:123" };
+    assert.equal((await link(jwt, begin)).status, 403);
+    const first = await encode({ secret, token: { sub: begin.subject, verifiedEmail: "a@example.org" } });
+    const start = await link(first, begin);
+    assert.equal(start.status, 200);
+    const ticket = start.headers.get("set-cookie").split(";")[0];
+    const next = await start.json();
+    const second = verifiedEmail => encode({ secret, token: { sub: "github:456", verifiedEmail, signedInAt: Date.now() } });
+    assert.equal((await link(await second("b@example.org"), next, ticket)).status, 403);
+    const same = await second("a@example.org");
+    assert.equal((await link(same, { nonce: "wrong" }, ticket)).status, 403);
+    assert.equal((await link(same, next, ticket)).status, 200);
+    console.log("Authentication and provider linking smoke checks passed");
   } finally {
     server.kill();
     upstream.close();

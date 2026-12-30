@@ -140,3 +140,10 @@ CREATE TABLE IF NOT EXISTS user_workspaces (
   history JSONB NOT NULL DEFAULT '{}'::jsonb,
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+
+-- Each pair keeps its Google workspace as the canonical row.
+CREATE TABLE IF NOT EXISTS workspace_links (
+    google_subject TEXT PRIMARY KEY,
+    github_subject TEXT NOT NULL UNIQUE,
+    linked_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);

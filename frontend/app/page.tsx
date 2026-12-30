@@ -51,9 +51,9 @@ export default function Home() {
   return <Account Workspace={Workspace} />;
 }
 
-function Workspace({ subject, login, account }: {subject?: string; login: () => void; account: React.ReactNode}) {
+function Workspace({ subject, onLinked, login, account }: {subject?: string; onLinked: (linked: boolean) => void; login: () => void; account: React.ReactNode}) {
   const JOB_KEY = "askrepo.job." + subject;
-  const { history, updateHistory, ready, notice, retry } = useCloudHistory(subject);
+  const { history, updateHistory, ready, notice, retry } = useCloudHistory(subject, onLinked);
   const [repos, setRepos] = useState<Repo[]>([]);
   const [repoId, setRepoId] = useState<number | null>(null);
   const [listError, setListError] = useState("");

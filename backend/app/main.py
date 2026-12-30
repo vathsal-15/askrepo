@@ -22,6 +22,7 @@ from .rate_limit import limit_indexing, limit_questions
 from .repo_versions import router as versions_router
 from .search import hybrid_search
 from .validation import InvalidRepoUrl
+from .workspaces import connect_workspaces, resolve
 
 
 @asynccontextmanager
@@ -59,19 +60,32 @@ class Workspace(BaseModel):
     history: dict[str, dict]
 
 
+@app.post("/connect")
+def connect_accounts(request: Request) -> dict:
+    partner = request.headers.get("x-askrepo-partner", "")
+    google, github = sorted([request.state.subject, partner], reverse=True)
+    if not re.fullmatch(r"google:[0-9]{1,64}", google) or not re.fullmatch(r"github:[0-9]{1,64}", github):
+        raise HTTPException(400, "Both providers are required.")
+    with psycopg.connect(settings.database_url) as conn:
+        connect_workspaces(conn, google, github)
+    return {"linked": True}
+
+
 @app.get("/workspace")
 def get_workspace(request: Request) -> dict:
-    with psycopg.connect(settings.database_url, row_factory=dict_row) as conn:
-        return conn.execute(
+    with psycopg.connect(settings.database_url) as conn:
+        subject, linked = resolve(conn, request.state.subject)
+        row = conn.execute(
             "SELECT revision, history FROM user_workspaces WHERE subject = %s",
-            (request.state.subject,),
-        ).fetchone() or {"revision": 0, "history": {}}
+            (subject,),
+        ).fetchone()
+        return {"revision": row[0] if row else 0, "history": row[1] if row else {}, "linked": linked}
 
 
 @app.post("/workspace")
 def save_workspace(request: Request, body: Workspace) -> dict:
-    subject = request.state.subject
     with psycopg.connect(settings.database_url) as conn:
+        subject, _ = resolve(conn, request.state.subject)
         conn.execute("INSERT INTO user_workspaces (subject) VALUES (%s) ON CONFLICT DO NOTHING", (subject,))
         saved = conn.execute(
             "UPDATE user_workspaces SET history = %s, revision = revision + 1, updated_at = now() "
