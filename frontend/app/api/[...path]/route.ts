@@ -27,7 +27,9 @@ async function proxy(request: NextRequest, { params }: Context) {
   }
 
   const backend = process.env.BACKEND_URL || "http://localhost:8000";
-  const target = new URL("/" + path + request.nextUrl.search, backend);
+  // A legacy API serves a global list at /repos. Never use it for account reads.
+  const endpoint = method === "GET" && path === "repos" ? "account/repos" : path;
+  const target = new URL("/" + endpoint + request.nextUrl.search, backend);
   const headers = new Headers();
   const contentType = request.headers.get("content-type");
   if (contentType) headers.set("content-type", contentType);

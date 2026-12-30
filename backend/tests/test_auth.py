@@ -109,6 +109,8 @@ def test_repo_access_is_account_scoped(connect):
     assert client.get("/repos", headers=proxy).json() == []
     assert client.get("/repos/77/files", headers=proxy).status_code == 401
     assert client.get("/repos", headers=bob).json() == []
+    assert client.get("/account/repos", headers=proxy).status_code == 401
+    assert client.get("/account/repos", headers=bob).json() == []
     assert conn.execute.call_args.args[1] == ("github:123",)
     assert client.get("/jobs/55", headers=bob).status_code == 404
     assert conn.execute.call_args.args[1] == (55, "github:123")

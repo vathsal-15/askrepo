@@ -1,5 +1,6 @@
 from hashlib import sha256
 from pathlib import Path
+import os
 
 import psycopg
 
@@ -19,10 +20,31 @@ def migrate() -> None:
         applied = conn.execute(
             "SELECT 1 FROM schema_versions WHERE fingerprint = %s", (fingerprint,),
         ).fetchone()
-        if applied:
-            return
-        conn.execute(schema)
-        conn.execute("INSERT INTO schema_versions (fingerprint) VALUES (%s)", (fingerprint,))
+        if not applied:
+            conn.execute(schema)
+            conn.execute("INSERT INTO schema_versions (fingerprint) VALUES (%s)", (fingerprint,))
+        if os.getenv("RENDER_EXTERNAL_HOSTNAME") == "askrepo-mt7q.onrender.com":
+            remove_legacy_indexes(conn)
+
+
+def remove_legacy_indexes(conn) -> None:
+    # Only the two unassigned pre-account indexes on the original deployment.
+    first_run = conn.execute(
+        "INSERT INTO schema_versions (fingerprint) VALUES ('retire-legacy-indexes-v1') "
+        "ON CONFLICT DO NOTHING RETURNING fingerprint"
+    ).fetchone()
+    if first_run:
+        conn.execute(
+            """
+            DELETE FROM repos r
+            WHERE lower(r.owner) = 'bonamukkala-bot'
+              AND lower(r.name) IN ('recruitmate', 'atelier-furniture-shop')
+              AND NOT EXISTS (
+                SELECT 1 FROM jobs j JOIN workspace_jobs w ON w.job_id = j.id
+                WHERE j.repo_id = r.id OR lower(j.url) = lower(r.url)
+              )
+            """
+        )
 
 
 def check_database() -> dict:

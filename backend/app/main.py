@@ -109,6 +109,7 @@ def health() -> dict:
     return {
         "status": "ok" if database["ok"] else "degraded",
         "backend": True,
+        "repository_scope": "workspace-v2",
         "database": database,
     }
 
@@ -138,6 +139,7 @@ def get_job(job_id: int, request: Request) -> dict:
     return row
 
 
+@app.get("/account/repos")
 @app.get("/repos")
 def list_repos(request: Request) -> list[dict]:
     with psycopg.connect(settings.database_url, row_factory=dict_row) as conn:

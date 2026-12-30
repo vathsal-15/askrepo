@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { type FormEvent } from "react";
 import { ApiError, githubLink, type Job, type Repo } from "../lib/api";
 import type { HistoryAction } from "./history-confirmation";
 
@@ -31,29 +31,6 @@ export function RepositoryList(props: Props) {
     repos, selected, select, url, setUrl, submit, working, job, error, listError, retryList,
     currentChat, historyNotice, requestHistoryAction,
   } = props;
-  const [openOptions, setOpenOptions] = useState<number | null>(null);
-  const optionsGroup = useRef<HTMLDivElement>(null);
-  const optionsTrigger = useRef<HTMLButtonElement>(null);
-
-  useEffect(() => {
-    if (openOptions === null) return;
-    function closeOutside(event: PointerEvent) {
-      if (event.target instanceof Node && !optionsGroup.current?.contains(event.target)) setOpenOptions(null);
-    }
-    function closeOnEscape(event: KeyboardEvent) {
-      if (event.key !== "Escape") return;
-      event.preventDefault();
-      setOpenOptions(null);
-      optionsTrigger.current?.focus();
-    }
-    document.addEventListener("pointerdown", closeOutside);
-    document.addEventListener("keydown", closeOnEscape);
-    return () => {
-      document.removeEventListener("pointerdown", closeOutside);
-      document.removeEventListener("keydown", closeOnEscape);
-    };
-  }, [openOptions]);
-
   const percent = Math.min(100, Math.max(0, job?.progress_percent ?? (job?.status === "done" ? 100 : 0)));
   const status = job?.status ?? (error && !working ? "failed" : "queued");
   const statusLabels = { queued: "Queued", running: "Indexing repository", done: "Index ready", failed: "Indexing failed" };
@@ -104,40 +81,26 @@ export function RepositoryList(props: Props) {
           </button>
         </div>
         {listError && <p className="list-error" role="alert">{listError} <button onClick={retryList}>Retry</button></p>}
+        {!listError && !repos.length && !working && <p className="repo-action-notice">No repositories yet.</p>}
         {repos.map((repo) => (
           <div className="repo-row" key={repo.id}>
             <button
               type="button"
               className={"repo-item" + (selected?.id === repo.id ? " active" : "")}
               aria-current={selected?.id === repo.id ? "true" : undefined}
-              onClick={() => { setOpenOptions(null); select(repo.id); }}
+              onClick={() => select(repo.id)}
             >
               <span className="repo-icon" aria-hidden="true">#</span>
               <span className="repo-name"><small>{repo.owner}</small><strong>{repo.name}</strong></span>
               <span className={repo.ready ? "repo-dot" : "repo-dot pending"} title={repo.ready ? "Ready" : "Needs indexing"} />
             </button>
             {repo.can_remove && (
-              <div className="repo-options" ref={openOptions === repo.id ? optionsGroup : undefined}>
-                <button type="button" className="repo-tool"
-                  ref={openOptions === repo.id ? optionsTrigger : undefined}
-                  aria-label={"Options for " + repo.owner + "/" + repo.name}
-                  aria-expanded={openOptions === repo.id}
-                  aria-controls={openOptions === repo.id ? "repo-options-" + repo.id : undefined}
-                  onClick={() => setOpenOptions((current) => current === repo.id ? null : repo.id)}>
-                  <span aria-hidden="true">···</span>
-                </button>
-                {openOptions === repo.id && (
-                  <div className="repo-options-panel" id={"repo-options-" + repo.id}>
-                    <button type="button" className="repo-remove" onClick={() => {
-                      optionsTrigger.current?.focus();
-                      setOpenOptions(null);
-                      requestHistoryAction({ kind: "remove", repo });
-                    }}>
-                      <span className="bin-icon" aria-hidden="true" /> Remove repository
-                    </button>
-                  </div>
-                )}
-              </div>
+              <button type="button" className="repo-tool"
+                aria-label={"Remove repository " + repo.owner + "/" + repo.name}
+                title="Remove repository from your account"
+                onClick={() => requestHistoryAction({ kind: "remove", repo })}>
+                <span className="bin-icon" aria-hidden="true" />
+              </button>
             )}
           </div>
         ))}

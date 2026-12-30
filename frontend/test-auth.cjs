@@ -9,7 +9,7 @@ const site = "http://127.0.0.1:39821";
 const secret = randomUUID();
 const upstream = http.createServer((req, res) => {
   res.setHeader("content-type", "application/json");
-  res.end(JSON.stringify({ user: req.headers["x-askrepo-user"] || null }));
+  res.end(JSON.stringify({ path: req.url, user: req.headers["x-askrepo-user"] || null }));
 });
 
 async function test() {
@@ -37,6 +37,7 @@ async function test() {
     }
     const jwt = await encode({ secret, token: { sub: "google:123" } });
     const headers = { ...forged, cookie: "next-auth.session-token=" + jwt, "x-workspace": "google:123" };
+    assert.deepEqual(await (await api("repos", headers)).json(), { path: "/account/repos", user: "google:123" });
     assert.equal((await (await api("repos/1/files", headers)).json()).user, "google:123");
     assert.equal((await (await api("workspace", headers)).json()).user, "google:123");
     assert.equal((await api("workspace", {...headers, "x-workspace": "github:123"})).status, 403);
