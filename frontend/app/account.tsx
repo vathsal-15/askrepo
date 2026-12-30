@@ -1,14 +1,14 @@
 "use client";
 
-import { signIn, signOut, useSession, SessionProvider, getProviders } from "next-auth/react";
+import { signIn, signOut, useSession, SessionProvider } from "next-auth/react";
 import { useEffect, useRef, useState, type ComponentType } from "react";
 
-type WorkspaceComponent = ComponentType<{subject?: string; onLinked: (linked: boolean) => void; login: () => void; account: React.ReactNode}>;
+type WorkspaceComponent = ComponentType<{welcome: string; firstName: string; subject?: string; onLinked: (linked: boolean) => void; login: () => void; account: React.ReactNode}>;
 
 function Account({ Workspace }: { Workspace: WorkspaceComponent }) {
   const { data, status } = useSession();
   const dialog = useRef<HTMLDialogElement>(null);
-  const [providers, setProviders] = useState<string[]>([]);
+  const [welcome, setWelcome] = useState("Welcome");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [linked, setLinked] = useState(false);
@@ -38,11 +38,20 @@ function Account({ Workspace }: { Workspace: WorkspaceComponent }) {
   function open() {
     dialog.current?.showModal();
     setError("");
-    void getProviders().then((available) => {
-      setProviders(Object.keys(available ?? {}));
-      if (!available || !Object.keys(available).length) setError("Sign-in is not configured yet.");
-    }).catch(() => setError("Could not load sign-in options. Try again."));
   }
+  useEffect(() => {
+    if (!subject) return;
+    const hour = new Date().getHours();
+    const options = [hour < 12 ? "Good morning" : hour < 18 ? "Good afternoon" : "Good evening",
+      "Hello", "Welcome back", "Nice to see you", "Hey"];
+    let index = Math.floor(Math.random() * options.length);
+    try {
+      const key = "askrepo.lastGreeting";
+      if (sessionStorage.getItem(key) === options[index]) index = (index + 1) % options.length;
+      sessionStorage.setItem(key, options[index]);
+    } catch { /* Storage may be disabled. */ }
+    setWelcome(options[index]);
+  }, [subject]);
   useEffect(() => {
     function restore(e: PageTransitionEvent) { if (e.persisted) location.reload(); }
     window.addEventListener("pageshow", restore);
@@ -60,15 +69,28 @@ function Account({ Workspace }: { Workspace: WorkspaceComponent }) {
       else setLinked(true);
     }
   }, [subject]);
+  if (status === "loading") return <main className="entry"><p role="status">Opening AskRepo...</p></main>;
+  if (!subject) return <main className="entry">
+    <section className="guest-intro">
+      <span className="entry-brand">AskRepo</span>
+      <h1>Every repo<br />has a story.</h1>
+      <p>Explore public GitHub projects, trace changes and ask questions about the code.</p>
+      <div className="entry-actions">
+        <a className="index-button" href="/signup">Sign up</a>
+        <a className="secondary-button" href="/login">Log in</a>
+      </div>
+    </section>
+  </main>;
   return <>
-    <Workspace key={subject || "guest"} subject={subject} onLinked={setLinked} login={open}
-      account={<button className="secondary-button account-trigger" onClick={open} disabled={status === "loading"}>
-        {subject ? (greeting ? "Hi, " + greeting + "!" : "Welcome!") : status === "loading" ? "Connecting..." : "Sign in"}
+    <Workspace key={subject} subject={subject} onLinked={setLinked} login={open}
+      welcome={welcome} firstName={greeting || ""}
+      account={<button className="secondary-button account-trigger" onClick={open}>
+        {greeting || "Account"}
       </button>} />
     <dialog ref={dialog} className="account-dialog" aria-labelledby="account-title">
       <button className="secondary-button" style={{ float: "right" }} onClick={() => dialog.current?.close()}>Close</button>
       <h2 id="account-title">{subject ? (greeting ? "Welcome, " + greeting + "!" : "Welcome!") : "Sign in to AskRepo"}</h2>
-      {subject ? <>
+      <>
         <p>{data?.user?.name} ({subject.split(":")[0]})<br />{data?.user?.email}</p>
         {busy ? <p role="status">Connecting accounts...</p> : linked ?
           <p>Google and GitHub share your chats and pins.</p> : data?.verifiedEmail ? <>
@@ -78,16 +100,8 @@ function Account({ Workspace }: { Workspace: WorkspaceComponent }) {
             </button>
           </> : <p>Sign out and sign back in with a verified email to connect accounts.</p>}
         {error && <p role="alert">{error}</p>}
-        <button className="secondary-button" disabled={busy} onClick={() => void signOut({ callbackUrl: "/" })}>Sign out</button>
-      </> : <>
-        <p>Index public repositories and keep your private chats in sync across devices.</p>
-        {["google", "github"].filter(id => providers.includes(id)).map(id =>
-          <button key={id} className="index-button" onClick={() => void signIn(id, { callbackUrl: "/" })}>
-            Continue with {id === "github" ? "GitHub" : "Google"}
-          </button>)}
-        {error && <p role="alert">{error}</p>}
-        <p>Connect Google and GitHub from your account to share chats across both logins.</p>
-      </>}
+        <button className="secondary-button" disabled={busy} onClick={() => void signOut({ callbackUrl: "/login" })}>Sign out</button>
+      </>
     </dialog>
   </>;
 }

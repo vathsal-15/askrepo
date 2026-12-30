@@ -33,21 +33,18 @@ async function proxy(request: NextRequest, { params }: Context) {
   if (contentType) headers.set("content-type", contentType);
   const token = process.env.ASKREPO_PROXY_TOKEN;
   if (token) headers.set("x-askrepo-proxy-token", token);
-  const privateRoute = method !== "GET" || path === "workspace" || path.startsWith("jobs/");
+  const privateRoute = path !== "health";
   if (privateRoute) {
     if (!token || !process.env.NEXTAUTH_SECRET) {
       return Response.json({ detail: "Sign-in is not configured." }, { status: 503 });
     }
     const session = await getServerSession(authOptions);
+    if (!session?.subject && path === "repos" && method === "GET") return Response.json([], { headers: { "Cache-Control": "private, no-store" } });
     if (!session?.subject) return Response.json({ detail: "Sign in to continue." }, { status: 401 });
     if (path === "workspace" && request.headers.get("x-workspace") !== session.subject) {
       return Response.json({ detail: "Account changed. Reload to continue." }, { status: 403 });
     }
     headers.set("x-askrepo-user", session.subject);
-  }
-  if (path === "repos" && method === "GET" && token && process.env.NEXTAUTH_SECRET) {
-    const session = await getServerSession(authOptions);
-    if (session?.subject) headers.set("x-askrepo-user", session.subject);
   }
   const vercelClient = request.headers.get("x-vercel-forwarded-for");
   if (process.env.VERCEL === "1" && token && vercelClient && isIP(vercelClient)) {
@@ -78,7 +75,7 @@ async function proxy(request: NextRequest, { params }: Context) {
       const value = upstream.headers.get(name);
       if (value) responseHeaders.set(name, value);
     }
-    if (privateRoute || path === "repos") responseHeaders.set("cache-control", "private, no-store");
+    if (privateRoute) responseHeaders.set("cache-control", "private, no-store");
     return new Response(upstream.body, { status: upstream.status, headers: responseHeaders });
   } catch {
     return Response.json({ detail: "AskRepo's API is temporarily unavailable." }, { status: 502 });

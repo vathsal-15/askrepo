@@ -29,13 +29,15 @@ async function test() {
     const api = (path, headers = {}, method = "GET") => fetch(site + "/api/" + path, { headers, method });
     const providers = await (await api("auth/providers")).json();
     assert.deepEqual(Object.keys(providers).sort(), ["github", "google"]);
-    assert.equal((await api("repos")).status, 200);
+    assert.deepEqual(await (await api("repos")).json(), []);
+    assert.equal((await api("repos/1/files")).status, 401);
     const forged = { "x-askrepo-user": "github:123" };
     for (const path of ["repos", "ask/stream", "workspace"]) {
       assert.equal((await api(path, forged, "POST")).status, 401);
     }
     const jwt = await encode({ secret, token: { sub: "google:123" } });
     const headers = { ...forged, cookie: "next-auth.session-token=" + jwt, "x-workspace": "google:123" };
+    assert.equal((await (await api("repos/1/files", headers)).json()).user, "google:123");
     assert.equal((await (await api("workspace", headers)).json()).user, "google:123");
     assert.equal((await api("workspace", {...headers, "x-workspace": "github:123"})).status, 403);
     assert.equal((await api("repos", {...headers, origin: "https://elsewhere.invalid"}, "POST")).status, 403);

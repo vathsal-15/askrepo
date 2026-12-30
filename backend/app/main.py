@@ -22,7 +22,7 @@ from .rate_limit import limit_indexing, limit_questions
 from .repo_versions import router as versions_router
 from .search import hybrid_search
 from .validation import InvalidRepoUrl
-from .workspaces import connect_workspaces, resolve
+from .workspaces import connect_workspaces, resolve, require_repo
 
 
 @asynccontextmanager
@@ -33,8 +33,8 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="AskRepo API", version="1.0.0", lifespan=lifespan)
 app.include_router(ask_router)
-app.include_router(file_router)
-app.include_router(versions_router)
+app.include_router(file_router, dependencies=[Depends(require_repo)])
+app.include_router(versions_router, dependencies=[Depends(require_repo)])
 
 proxy_token = os.environ.get("ASKREPO_PROXY_TOKEN", "")
 
@@ -47,8 +47,10 @@ async def authenticate_proxy(request: Request, call_next):
             return JSONResponse({"detail": "Unauthorized upstream request."}, status_code=401)
         request.state.proxy_client = request.headers.get("x-askrepo-client-ip")
     path = request.url.path.rstrip("/")
-    if request.method != "GET" or path == "/workspace" or path.startswith("/jobs/"):
+    if path != "/health":
         user = request.headers.get("x-askrepo-user", "")
+        if path == "/repos" and request.method == "GET" and not user:
+            return JSONResponse([], headers={"Cache-Control": "private, no-store"})
         if not proxy_token or not re.fullmatch(r"(google|github):[0-9]{1,64}", user):
             return JSONResponse({"detail": "Sign in to continue."}, status_code=401)
         request.state.subject = user
@@ -112,9 +114,9 @@ def health() -> dict:
 
 
 @app.post("/repos", dependencies=[Depends(limit_indexing)])
-def add_repo(body: RepoRequest) -> dict:
+def add_repo(body: RepoRequest, request: Request) -> dict:
     try:
-        job_id = enqueue(body.url)
+        job_id = enqueue(body.url, request.state.subject)
     except InvalidRepoUrl as exc:
         raise HTTPException(400, str(exc)) from exc
     except QueueFull as exc:
@@ -123,12 +125,13 @@ def add_repo(body: RepoRequest) -> dict:
 
 
 @app.get("/jobs/{job_id}")
-def get_job(job_id: int) -> dict:
+def get_job(job_id: int, request: Request) -> dict:
     with psycopg.connect(settings.database_url, row_factory=dict_row) as conn:
+        owner, _ = resolve(conn, request.state.subject)
         row = conn.execute(
             "SELECT id, url, status, progress, progress_percent, error, repo_id, created_at, updated_at "
-            "FROM jobs WHERE id = %s",
-            (job_id,),
+            "FROM jobs WHERE id = %s AND id IN (SELECT job_id FROM account_jobs WHERE workspace = %s)",
+            (job_id, owner),
         ).fetchone()
     if row is None:
         raise HTTPException(404, "Job not found")
@@ -138,45 +141,33 @@ def get_job(job_id: int) -> dict:
 @app.get("/repos")
 def list_repos(request: Request) -> list[dict]:
     with psycopg.connect(settings.database_url, row_factory=dict_row) as conn:
+        owner, _ = resolve(conn, request.state.subject)
         return conn.execute(
             """
             SELECT r.id, r.owner, r.name, r.url, r.head_sha, r.file_index_version, r.default_branch,
               (SELECT max(j.updated_at) FROM jobs j WHERE j.repo_id = r.id AND j.status = 'done') AS indexed_at,
-              %s AS can_remove,
+              true AS can_remove,
               EXISTS (SELECT 1 FROM chunks x WHERE x.repo_id = r.id) AS ready,
               (SELECT count(*) FROM commits c WHERE c.repo_id = r.id) AS commits,
               (SELECT count(*) FROM pull_requests p WHERE p.repo_id = r.id) AS pull_requests,
               (SELECT count(*) FROM issues i WHERE i.repo_id = r.id) AS issues
-            FROM repos r ORDER BY r.owner, r.name
+            FROM repos r JOIN account_repos a ON a.repo_id = r.id WHERE a.workspace = %s ORDER BY r.owner, r.name
             """,
-            (settings.allow_repository_removal and bool(proxy_token) and bool(os.getenv("ASKREPO_ADMIN_SUBJECT"))
-             and request.headers.get("x-askrepo-user") == os.getenv("ASKREPO_ADMIN_SUBJECT"),),
+            (owner,),
         ).fetchall()
 
 
 @app.delete("/repos/{repo_id}", status_code=204)
 def remove_repo(repo_id: int, request: Request) -> Response:
-    if not settings.allow_repository_removal or request.state.subject != os.getenv("ASKREPO_ADMIN_SUBJECT"):
-        raise HTTPException(403, "Repository removal is available on the local AskRepo setup.")
-
     with psycopg.connect(settings.database_url) as conn:
         conn.execute("SELECT pg_advisory_xact_lock(%s)", (INDEX_QUEUE_LOCK,))
-        repo = conn.execute("SELECT url FROM repos WHERE id = %s", (repo_id,)).fetchone()
-        if repo is None:
-            return Response(status_code=204)
-
-        # Enqueue shares the advisory lock. Lock queued rows so the worker cannot start them mid-removal.
-        matching_job = "repo_id = %s OR (repo_id IS NULL AND lower(url) = lower(%s))"
-        job_values = (repo_id, repo[0])
-        active = conn.execute(
-            f"SELECT status FROM jobs WHERE ({matching_job}) AND status IN ('queued', 'running') FOR UPDATE",
-            job_values,
-        ).fetchall()
-        if any(status == "running" for (status,) in active):
-            raise HTTPException(409, "This repository is still indexing. Try again when indexing finishes.")
-
-        conn.execute(f"DELETE FROM jobs WHERE {matching_job}", job_values)
-        conn.execute("DELETE FROM repos WHERE id = %s", (repo_id,))
+        owner, _ = resolve(conn, request.state.subject)
+        conn.execute(
+            "DELETE FROM workspace_jobs w USING account_jobs a, jobs j, repos r "
+            "WHERE w.subject = a.requester AND w.job_id = a.job_id AND a.workspace = %s "
+            "AND j.id = a.job_id AND r.id = %s AND (j.repo_id = r.id OR lower(j.url) = lower(r.url))",
+            (owner, repo_id),
+        )
     return Response(status_code=204)
 
 
@@ -188,7 +179,8 @@ class SearchRequest(SearchFilters):
 
 
 @app.get("/search", dependencies=[Depends(limit_questions)])
-def search(query: SearchRequest = Query()) -> list[dict]:
+def search(request: Request, query: SearchRequest = Query()) -> list[dict]:
+    require_repo(request, query.repo_id)
     repo_id, q, limit, kinds = query.repo_id, query.q, query.limit, query.kinds
     filters = SearchFilters.model_validate(query.model_dump())
     kind_list = [kind.strip() for kind in kinds.split(",") if kind.strip()] if kinds else None

@@ -8,6 +8,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import Field
 
 from . import cache
+from .workspaces import require_repo
 from .answer import answer_stream
 from .config import settings
 from .conversation import CHAT_NOTE, CHAT_RECALL, FOLLOW_UP, HISTORY_TURNS, ChatTurn, ContextPin
@@ -100,6 +101,7 @@ def events(body: AskRequest, question: str, revision: int, endpoint: str, subjec
 
 @router.post("/ask")
 def ask(body: AskRequest, request: Request) -> dict:
+    require_repo(request, body.repo_id)
     question, revision = check_request(body)
     with closing(events(body, question, revision, "json", request.state.subject)) as items:
         for item in items:
@@ -112,6 +114,7 @@ def ask(body: AskRequest, request: Request) -> dict:
 
 @router.post("/ask/stream")
 def ask_stream(body: AskRequest, request: Request):
+    require_repo(request, body.repo_id)
     question, revision = check_request(body)
     return StreamingResponse(
         (f"data: {json.dumps(item)}\n\n" for item in events(body, question, revision, "stream", request.state.subject)),

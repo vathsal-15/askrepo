@@ -52,8 +52,8 @@ export default function Home() {
   return <Account Workspace={Workspace} />;
 }
 
-function Workspace({ subject, onLinked, login, account }: {subject?: string; onLinked: (linked: boolean) => void; login: () => void; account: React.ReactNode}) {
-  const JOB_KEY = "askrepo.job." + subject;
+function Workspace({ subject, onLinked, login, account, welcome, firstName }: {welcome: string; firstName: string; subject?: string; onLinked: (linked: boolean) => void; login: () => void; account: React.ReactNode}) {
+  const JOB_KEY = "askrepo.job.v2." + subject;
   const { history, updateHistory, ready, notice, retry } = useCloudHistory(subject, onLinked);
   const [repos, setRepos] = useState<Repo[]>([]);
   const [repoId, setRepoId] = useState<number | null>(null);
@@ -398,7 +398,7 @@ function Workspace({ subject, onLinked, login, account }: {subject?: string; onL
           <div className="conversation-heading">
             <div>
               {repo && <p className="workspace-label">{repo.owner}</p>}
-              <h2>{repo?.name ?? "AskRepo"}</h2>
+              <h2>{repo ? <button title="Return to your workspace" onClick={() => select(null)}>{repo.name}</button> : "AskRepo"}</h2>
               {repo?.ready && (
                 <IndexDetails key={repo.id + ":" + repo.head_sha + ":" + repo.indexed_at} repo={repo}
                   working={submitting || jobId !== null} refresh={() => void indexUrl(repo.url, false)} />
@@ -454,14 +454,18 @@ function Workspace({ subject, onLinked, login, account }: {subject?: string; onL
             )}
             {!repo && (
               <div className="empty-message start-panel">
-                <h3><span><span>Every repo</span></span>{" "}<span><span>has a story.</span></span></h3>
-                <p>Add a public GitHub repository to explore its code, trace changes, and ask questions.</p>
+                <div className="home-label">Your workspace</div>
+                <h3 className="personal-greeting">
+                  <span><span>{welcome}{firstName ? "," : "!"}</span></span>{" "}
+                  {firstName && <span><span>{firstName}!</span></span>}
+                </h3>
                 <button type="button" className="index-button start-button" onClick={() => {
                   navigation.current?.showModal();
                   navigation.current?.querySelector<HTMLInputElement>("#repo-url")?.focus();
                 }}>
-                  {subject ? "Add GitHub repository" : "Explore repositories"}
+                  Add GitHub repository
                 </button>
+                {listError && <p role="alert">{listError} <button onClick={() => void loadRepos()}>Retry</button></p>}
                 {loading && <p role="status">Loading repositories... The server may take a minute to wake up.</p>}
               </div>
             )}
@@ -476,7 +480,7 @@ function Workspace({ subject, onLinked, login, account }: {subject?: string; onL
             )}
             {!ready && repo?.ready && <div className="welcome">
               <h3>{subject ? "Opening your chats..." : "Explore this repository"}</h3>
-              <p>Browse file history and compare versions. Sign in to ask questions and save your chats.</p>
+
               {!subject && <button className="index-button start-button" onClick={login}>Sign in to chat</button>}
             </div>}
             {ready && !loading && repo?.ready && !turns.length && !draft && (

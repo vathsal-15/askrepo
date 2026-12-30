@@ -44,7 +44,7 @@ export function HistoryConfirmation({ action, busy, error, close, confirm }: Pro
         <h2 id="history-dialog-title">{removing ? "Remove repository?" : "Delete this chat?"}</h2>
         <p id="history-dialog-description">
           {removing ? (
-            <>Delete the AskRepo index and all of your chats for <strong>{name}</strong>. You can index the repository again later.</>
+            <>Remove this repository from your account and delete your chats for <strong>{name}</strong>. You can index the repository again later.</>
           ) : (
             <>Delete <strong>{action.chat.title}</strong> and its pinned context from your account for <strong>{name}</strong>.</>
           )}

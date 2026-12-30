@@ -11,7 +11,7 @@ class QueueFull(Exception):
     pass
 
 
-def enqueue(raw_url: str) -> int:
+def enqueue(raw_url: str, subject: str) -> int:
     owner, name = parse_github_url(raw_url)
     url = canonical_url(owner, name)
     with psycopg.connect(settings.database_url) as conn:
@@ -21,9 +21,13 @@ def enqueue(raw_url: str) -> int:
             "ORDER BY id DESC LIMIT 1",
             (url,),
         ).fetchone()
-        if row:
-            return row[0]
-        pending = conn.execute("SELECT count(*) FROM jobs WHERE status = 'queued'").fetchone()[0]
-        if pending >= MAX_QUEUED:
-            raise QueueFull("The indexing queue is full. Please try again later.")
-        return conn.execute("INSERT INTO jobs (url) VALUES (%s) RETURNING id", (url,)).fetchone()[0]
+        if not row:
+            pending = conn.execute("SELECT count(*) FROM jobs WHERE status = 'queued'").fetchone()[0]
+            if pending >= MAX_QUEUED:
+                raise QueueFull("The indexing queue is full. Please try again later.")
+            row = conn.execute("INSERT INTO jobs (url) VALUES (%s) RETURNING id", (url,)).fetchone()
+        conn.execute(
+            "INSERT INTO workspace_jobs (subject, job_id) VALUES (%s, %s) ON CONFLICT DO NOTHING",
+            (subject, row[0]),
+        )
+        return row[0]

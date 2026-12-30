@@ -1,7 +1,9 @@
 import json
 import uuid
 
-from fastapi import HTTPException
+from fastapi import HTTPException, Request
+import psycopg
+from .config import settings
 from psycopg.types.json import Jsonb
 
 
@@ -12,7 +14,9 @@ def resolve(conn, subject):
         "SELECT google_subject FROM workspace_links WHERE google_subject = %s OR github_subject = %s",
         (subject, subject),
     ).fetchone()
-    return (link[0], True) if link else (subject, False)
+    if not link:
+        return subject, False
+    return (link["google_subject"] if isinstance(link, dict) else link[0]), True
 
 
 def merge_history(first, second):
@@ -60,3 +64,13 @@ def connect_workspaces(conn, google, github):
     )
     conn.execute("INSERT INTO workspace_links (google_subject, github_subject) VALUES (%s, %s)", (google, github))
     conn.execute("DELETE FROM user_workspaces WHERE subject = %s", (github,))
+
+
+def require_repo(request: Request, repo_id: int):
+    with psycopg.connect(settings.database_url) as conn:
+        owner, _ = resolve(conn, request.state.subject)
+        found = conn.execute(
+            "SELECT 1 FROM account_repos WHERE workspace = %s AND repo_id = %s", (owner, repo_id),
+        ).fetchone()
+    if not found:
+        raise HTTPException(404, "Repository not found")

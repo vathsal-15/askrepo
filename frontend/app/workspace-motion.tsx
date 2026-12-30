@@ -32,7 +32,7 @@ export function RepoReel({ repos, select }: { repos: Repo[]; select: (id: number
   const moving = items.length > 1;
   const count = moving ? Math.ceil(4 / items.length) * items.length : 1;
   return <section className="repo-reel" aria-label="Quick access to indexed repositories" data-moving={moving} data-paused={paused}>
-    <div className="reel-label">Indexed repositories
+    <div className="reel-label">Your repositories
       {moving && <button type="button" aria-controls="repo-track" onClick={() => setPaused(p => !p)}>
         {paused ? "Play" : "Pause"}
       </button>}

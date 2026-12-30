@@ -97,3 +97,28 @@ def test_connection_uses_new_revision_and_rejects_relink():
             connect_workspaces(conn, "google:3", "github:2")
         assert error.value.status_code == 409
     conn.execute.assert_not_called()
+
+
+@patch.object(main, "proxy_token", "test-only")
+@patch.object(main.psycopg, "connect")
+@patch.dict(main.app.dependency_overrides, {main.limit_questions: lambda: None})
+def test_repo_access_is_account_scoped(connect):
+    conn = connect.return_value.__enter__.return_value
+    conn.execute.return_value.fetchone.return_value = None
+    conn.execute.return_value.fetchall.return_value = []
+    assert client.get("/repos", headers=proxy).json() == []
+    assert client.get("/repos/77/files", headers=proxy).status_code == 401
+    assert client.get("/repos", headers=bob).json() == []
+    assert conn.execute.call_args.args[1] == ("github:123",)
+    assert client.get("/jobs/55", headers=bob).status_code == 404
+    assert conn.execute.call_args.args[1] == (55, "github:123")
+    for path in ("/repos/77/files", "/repos/77/versions", "/search?repo_id=77&q=hello"):
+        assert client.get(path, headers=bob).status_code == 404
+        assert conn.execute.call_args.args[1] == ("github:123", 77)
+    for path in ("/ask", "/ask/stream"):
+        response = client.post(path, headers=bob, json={"repo_id": 77, "question": "What changed?"})
+        assert response.status_code == 404
+        assert conn.execute.call_args.args[1] == ("github:123", 77)
+    assert client.delete("/repos/77", headers=bob).status_code == 204
+    assert "DELETE FROM workspace_jobs" in conn.execute.call_args.args[0]
+    assert conn.execute.call_args.args[1] == ("github:123", 77)

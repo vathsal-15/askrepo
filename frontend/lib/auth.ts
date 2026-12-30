@@ -13,6 +13,7 @@ if (env.GOOGLE_CLIENT_ID && env.GOOGLE_CLIENT_SECRET) {
 
 export const authOptions: NextAuthOptions = {
   providers,
+  pages: { signIn: "/login", error: "/login" },
   secret: env.NEXTAUTH_SECRET,
   session: { strategy: "jwt", maxAge: 7 * 86400 },
   callbacks: {

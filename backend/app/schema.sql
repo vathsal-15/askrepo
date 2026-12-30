@@ -147,3 +147,17 @@ CREATE TABLE IF NOT EXISTS workspace_links (
     github_subject TEXT NOT NULL UNIQUE,
     linked_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+
+-- An existing public index alone never grants access. Only new requests are enrolled.
+CREATE TABLE IF NOT EXISTS workspace_jobs (
+    subject TEXT NOT NULL,
+    job_id INT NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+    PRIMARY KEY (subject, job_id)
+);
+CREATE INDEX IF NOT EXISTS workspace_jobs_job ON workspace_jobs(job_id);
+CREATE OR REPLACE VIEW account_jobs AS
+SELECT w.subject AS requester, w.job_id, coalesce(l.google_subject, w.subject) AS workspace
+FROM workspace_jobs w LEFT JOIN workspace_links l ON l.github_subject = w.subject;
+CREATE OR REPLACE VIEW account_repos AS
+SELECT DISTINCT a.workspace, j.repo_id FROM account_jobs a JOIN jobs j ON j.id = a.job_id
+WHERE j.status = 'done' AND j.repo_id IS NOT NULL;
