@@ -133,3 +133,10 @@ CREATE TABLE IF NOT EXISTS repo_files (
 CREATE INDEX IF NOT EXISTS idx_repo_files_lower_path ON repo_files(repo_id, lower(path));
 CREATE INDEX IF NOT EXISTS idx_repo_files_basename
   ON repo_files(repo_id, lower(regexp_replace(path, '^.*/', '')));
+
+CREATE TABLE IF NOT EXISTS user_workspaces (
+  subject TEXT PRIMARY KEY,
+  revision BIGINT NOT NULL DEFAULT 0,
+  history JSONB NOT NULL DEFAULT '{}'::jsonb,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);

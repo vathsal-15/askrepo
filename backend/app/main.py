@@ -1,6 +1,8 @@
 from contextlib import asynccontextmanager
 from hmac import compare_digest
 import os
+import re
+from psycopg.types.json import Jsonb
 
 from fastapi import Request
 from fastapi.responses import JSONResponse
@@ -43,7 +45,42 @@ async def authenticate_proxy(request: Request, call_next):
         if not compare_digest(provided.encode(), proxy_token.encode()):
             return JSONResponse({"detail": "Unauthorized upstream request."}, status_code=401)
         request.state.proxy_client = request.headers.get("x-askrepo-client-ip")
+    path = request.url.path.rstrip("/")
+    if request.method != "GET" or path == "/workspace" or path.startswith("/jobs/"):
+        user = request.headers.get("x-askrepo-user", "")
+        if not proxy_token or not re.fullmatch(r"(google|github):[0-9]{1,64}", user):
+            return JSONResponse({"detail": "Sign in to continue."}, status_code=401)
+        request.state.subject = user
     return await call_next(request)
+
+
+class Workspace(BaseModel):
+    revision: int = Field(ge=0)
+    history: dict[str, dict]
+
+
+@app.get("/workspace")
+def get_workspace(request: Request) -> dict:
+    with psycopg.connect(settings.database_url, row_factory=dict_row) as conn:
+        return conn.execute(
+            "SELECT revision, history FROM user_workspaces WHERE subject = %s",
+            (request.state.subject,),
+        ).fetchone() or {"revision": 0, "history": {}}
+
+
+@app.post("/workspace")
+def save_workspace(request: Request, body: Workspace) -> dict:
+    subject = request.state.subject
+    with psycopg.connect(settings.database_url) as conn:
+        conn.execute("INSERT INTO user_workspaces (subject) VALUES (%s) ON CONFLICT DO NOTHING", (subject,))
+        saved = conn.execute(
+            "UPDATE user_workspaces SET history = %s, revision = revision + 1, updated_at = now() "
+            "WHERE subject = %s AND revision = %s RETURNING revision",
+            (Jsonb(body.history), subject, body.revision),
+        ).fetchone()
+        if not saved:
+            raise HTTPException(409, "Another device updated your chats. Reload before editing.")
+        return {"revision": saved[0]}
 
 
 class RepoRequest(BaseModel):
@@ -85,7 +122,7 @@ def get_job(job_id: int) -> dict:
 
 
 @app.get("/repos")
-def list_repos() -> list[dict]:
+def list_repos(request: Request) -> list[dict]:
     with psycopg.connect(settings.database_url, row_factory=dict_row) as conn:
         return conn.execute(
             """
@@ -98,13 +135,14 @@ def list_repos() -> list[dict]:
               (SELECT count(*) FROM issues i WHERE i.repo_id = r.id) AS issues
             FROM repos r ORDER BY r.owner, r.name
             """,
-            (settings.allow_repository_removal,),
+            (settings.allow_repository_removal and bool(proxy_token) and bool(os.getenv("ASKREPO_ADMIN_SUBJECT"))
+             and request.headers.get("x-askrepo-user") == os.getenv("ASKREPO_ADMIN_SUBJECT"),),
         ).fetchall()
 
 
 @app.delete("/repos/{repo_id}", status_code=204)
-def remove_repo(repo_id: int) -> Response:
-    if not settings.allow_repository_removal:
+def remove_repo(repo_id: int, request: Request) -> Response:
+    if not settings.allow_repository_removal or request.state.subject != os.getenv("ASKREPO_ADMIN_SUBJECT"):
         raise HTTPException(403, "Repository removal is available on the local AskRepo setup.")
 
     with psycopg.connect(settings.database_url) as conn:

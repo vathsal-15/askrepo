@@ -644,3 +644,12 @@ body.font-sans { font-family: "Inter", system-ui, sans-serif; }
   .drawer-trigger { grid-column: 2; grid-row: 1; }
   .workspace-views button { padding-inline: 6px; }
 }
+
+.account-dialog { margin:auto; width:min(420px,92vw); padding:26px; border:1px solid #f79b29; border-radius:24px; color:#351900; background:#fffdf7; box-shadow:0 18px 75px #58290040; overflow-wrap:anywhere }
+.account-dialog::backdrop { background:#32180066; backdrop-filter:blur(5px) }
+.account-dialog h2 { font:700 22px/1.3 var(--editorial); margin:6px 0 22px }
+.account-dialog p { margin:14px 0; font-size:15px }
+.account-dialog .index-button { width:100%; margin:5px 0 }
+.account-trigger { max-width:150px; overflow:hidden; white-space:nowrap; text-overflow:ellipsis }
+.cloud-notice { padding:6px 16px; background:#fff3cc; text-align:center; color:#682700 }
+.conversation:has(> .cloud-notice) { grid-template-rows: auto auto minmax(0, 1fr) auto; }

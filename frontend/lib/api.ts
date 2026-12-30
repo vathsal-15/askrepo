@@ -302,3 +302,11 @@ export const getFileHistory = (repoId: number, path: string, offset: number, sig
     "/repos/" + repoId + "/files/history?" + new URLSearchParams({ path, offset: String(offset) }),
     { signal },
   );
+
+export function workspaceRequest<T>(subject: string, signal: AbortSignal, snapshot?: object) {
+  return json<T>("/workspace", {
+    ...(snapshot ? post(snapshot) : {}),
+    headers: { "x-workspace": subject, "content-type": "application/json" },
+    cache: "no-store", signal,
+  });
+}

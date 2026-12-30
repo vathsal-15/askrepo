@@ -7,7 +7,7 @@ Ask questions about the code and history of a public GitHub repository. AskRepo 
 ## Run locally
 
 1. Install Docker with the Compose plugin.
-2. Copy `.env.example` to `.env` and set `GEMINI_API_KEY`. Set `GITHUB_TOKEN` for a larger GitHub API allowance. Give the token only the access needed to read public repositories.
+2. Follow [Sign-in setup](AUTHENTICATION.md), copy `.env.example` to `.env` and set `GEMINI_API_KEY`. Set `GITHUB_TOKEN` for a larger GitHub API allowance. Give the token only the access needed to read public repositories.
 3. Start the services.
 
    ```sh
@@ -17,12 +17,12 @@ Ask questions about the code and history of a public GitHub repository. AskRepo 
 
 4. Open [AskRepo on localhost](http://localhost:3000). Select a demo or submit a public GitHub repository URL. Indexing shows a stage-based percentage and exact counts for files scanned and source chunks processed. API documentation is available at [localhost:8000/docs](http://localhost:8000/docs).
 
-The first index or question can take longer while the service downloads its embedding model. PostgreSQL stores the indexes in the Compose volume. Chat history is stored per repository in your current browser. Each repository can have multiple chats. AskRepo uses up to four recent turns and up to five pinned items from the current chat.
+The first index or question can take longer while the service downloads its embedding model. PostgreSQL stores the indexes in the Compose volume. PostgreSQL stores private chats per sign-in provider and account. Public indexes are shared. Each repository can have multiple chats. AskRepo uses up to four recent turns and up to five pinned items from the current chat.
 
 AskRepo opens on the welcome screen. Open the Repositories drawer to add a repository or choose one you already indexed.
 
-- The **bin icon** beside the Repositories heading deletes the current chat in this browser after confirmation.
-- **Remove repository** in the row options menu deletes the selected repository’s AskRepo index, past indexing jobs, cached answers, and all its chats in this browser. You can index it again from GitHub. This control is available in the local Compose setup.
+- The **bin icon** beside the Repositories heading deletes the current chat in your account after confirmation.
+- **Remove repository** in the row options menu deletes the selected repository’s AskRepo index, past indexing jobs, cached answers, and your chats for it. You can index it again from GitHub. This control is available to the configured local administrator.
 
 Use **Chats** to switch, search, rename, or delete threads. Add a note above the composer, pin an answer from its header, or pin a file from **File history** or a source preview. Click a citation to see the indexed excerpt and open its GitHub location.
 
@@ -61,7 +61,7 @@ The worker fetches history and discussion metadata, parses supported code, and c
 
 - Index public GitHub repositories from their default branch with up to 5,000 commits. The current default branch index covers tracked text files across languages, including config files and nested docs. Binary files, empty files, and files larger than 2 MiB are counted in the indexing summary. GitHub result pages and discussion comments are sampled.
 - Search code, documentation, commits, PRs, and issues. Filter by source type, author, date, or file path. File History covers indexed changes to the selected path and shows rename entries when available.
-- Provide browser-local chat history, context-aware follow-ups, formatted answers with citations, and commit-based contributor counts. Private repositories, GitHub sign-in, and automatic refreshes are outside this release.
+- Provide account-specific chat history, context-aware follow-ups, formatted answers with citations, and commit-based contributor counts. Private repositories and automatic refreshes are outside this release.
 - Send questions, recent chat context, and retrieved public source snippets to Gemini for question answering. Indexing uses Git to read repository data without checking out or running its code.
 
 ## Evaluation
@@ -70,7 +70,7 @@ The [MarkupSafe evaluation set](backend/app/eval_questions.json) checks 36 quest
 
 The recorded run passed **36 of 36** checks with 0 request errors. Mean latency for uncached searches was 7.1 seconds in this run.
 
-After indexing MarkupSafe, rerun the evaluation from the project directory with Python 3.11 or newer.
+After indexing MarkupSafe, rerun the evaluation from the project directory with Python 3.11 or newer and your local ASKREPO_PROXY_TOKEN exported in the shell.
 
 ```sh
 python backend/app/evaluate.py --min-pass 0.9
@@ -98,4 +98,4 @@ The evaluator also reports cache hits and the mean latency of uncached search an
 3. In Vercel, import the same repository, select Next.js, and set the Root Directory to frontend. Set BACKEND_URL to the HTTPS URL of the Render API. Copy ASKREPO_PROXY_TOKEN from the Render API environment into Vercel as a server-side variable with the same name. Deploy the frontend.
 4. Open /api/health on the Vercel URL and confirm the database is healthy. Add a small public repository and verify indexing and a streamed answer.
 
-The cloud database starts empty. Chats and pins are browser-local and tied to the website origin.
+Configure [Google and GitHub sign-in](AUTHENTICATION.md) before deploying. Chats and pins sync through PostgreSQL.

@@ -1,5 +1,6 @@
 import argparse
 import json
+import os
 import re
 import sys
 import time
@@ -13,10 +14,14 @@ CITE_RE = re.compile(r"\[(\d+(?:\s*,\s*\d+)*)\]")
 
 
 def request(base: str, path: str, payload: dict | None = None):
+    headers = {"Content-Type": "application/json"}
+    if base in {"http://localhost:8000", "http://127.0.0.1:8000"}:
+        headers["x-askrepo-proxy-token"] = os.getenv("ASKREPO_PROXY_TOKEN", "")
+        headers["x-askrepo-user"] = "github:0"
     req = urllib.request.Request(
         base + path,
         data=json.dumps(payload).encode() if payload is not None else None,
-        headers={"Content-Type": "application/json"},
+        headers=headers,
     )
     try:
         with urllib.request.urlopen(req, timeout=110) as response:

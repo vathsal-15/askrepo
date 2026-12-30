@@ -3,7 +3,7 @@ import logging
 from contextlib import closing
 
 import psycopg
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from pydantic import Field
 
@@ -44,15 +44,15 @@ def check_request(body: AskRequest) -> tuple[str, int]:
     return question, found[0]
 
 
-def events(body: AskRequest, question: str, revision: int, endpoint: str):
+def events(body: AskRequest, question: str, revision: int, endpoint: str, subject: str = ""):
     metrics = RequestMetrics(endpoint, body.repo_id)
     outcome = "interrupted"
     filters = SearchFilters.model_validate(body.model_dump())
     try:
         # Context-dependent answers should not be served to other chats or stored in the shared cache.
         key = None
-        if not (body.history or body.pins or body.comparison or CHAT_NOTE.search(question)):
-            key = cache.make_key(body.repo_id, revision, question, body.kinds, filters)
+        if subject and not (body.history or body.pins or body.comparison or CHAT_NOTE.search(question)):
+            key = cache.make_key(body.repo_id, revision, subject + "\n" + question, body.kinds, filters)
         hit = cache.get(key) if key else None
         if hit is not None:
             outcome = "cached"
@@ -99,9 +99,9 @@ def events(body: AskRequest, question: str, revision: int, endpoint: str):
 
 
 @router.post("/ask")
-def ask(body: AskRequest) -> dict:
+def ask(body: AskRequest, request: Request) -> dict:
     question, revision = check_request(body)
-    with closing(events(body, question, revision, "json")) as items:
+    with closing(events(body, question, revision, "json", request.state.subject)) as items:
         for item in items:
             if item["type"] == "error":
                 raise HTTPException(503, item["message"])
@@ -111,10 +111,10 @@ def ask(body: AskRequest) -> dict:
 
 
 @router.post("/ask/stream")
-def ask_stream(body: AskRequest):
+def ask_stream(body: AskRequest, request: Request):
     question, revision = check_request(body)
     return StreamingResponse(
-        (f"data: {json.dumps(item)}\n\n" for item in events(body, question, revision, "stream")),
+        (f"data: {json.dumps(item)}\n\n" for item in events(body, question, revision, "stream", request.state.subject)),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no"},
     )

@@ -5,7 +5,9 @@ import {
   ApiError, askStream, getJob, githubLink, listRepos, MAX_CONTEXT_PINS, removeRepository, startIndexing,
   type Comparison, type ContextPin, type Filters, type Job, type Repo, type Source,
 } from "../lib/api";
-import { CHAT_KEY, newChat, newId, readChats, saveChats, type Chat, type ChatHistory, type RepoChats } from "../lib/chat-history";
+import Account from "./account";
+import { useCloudHistory } from "./use-cloud-history";
+import { newChat, newId, type Chat, type RepoChats } from "../lib/chat-history";
 import { AnswerMessage, type Turn } from "./answer-message";
 import { StreamingAnswer } from "./streaming-answer";
 import { FileHistory } from "./file-history";
@@ -19,7 +21,7 @@ import { IndexDetails } from "./index-details";
 import { SourcePreview } from "./source-preview";
 import { VersionCompare } from "./version-compare";
 
-const JOB_KEY = "askrepo.job.v1";
+
 const SUGGESTIONS = [
   ["Overview", "What does this project do?"],
   ["Code", "Where should I start reading the code?"],
@@ -46,6 +48,12 @@ function store(key: string, value: unknown) {
 }
 
 export default function Home() {
+  return <Account Workspace={Workspace} />;
+}
+
+function Workspace({ subject, login, account }: {subject?: string; login: () => void; account: React.ReactNode}) {
+  const JOB_KEY = "askrepo.job." + subject;
+  const { history, updateHistory, ready, notice, retry } = useCloudHistory(subject);
   const [repos, setRepos] = useState<Repo[]>([]);
   const [repoId, setRepoId] = useState<number | null>(null);
   const [listError, setListError] = useState("");
@@ -55,9 +63,6 @@ export default function Home() {
   const [job, setJob] = useState<Job | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [indexError, setIndexError] = useState("");
-  const [history, setHistory] = useState<ChatHistory>({});
-  const [storageWarning, setStorageWarning] = useState(false);
-  const unsavedHistory = useRef<ChatHistory | null>(null);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [preview, setPreview] = useState<Source | null>(null);
   const [view, setView] = useState<"chat" | "files" | "compare">("chat");
@@ -81,7 +86,7 @@ export default function Home() {
   const activeChat = repoChats?.chats.find((chat) => chat.id === repoChats.activeId);
   const turns = activeChat?.turns || [];
   const pins = activeChat?.pins || [];
-  const canPin = pins.length < MAX_CONTEXT_PINS;
+  const canPin = ready && pins.length < MAX_CONTEXT_PINS;
   const pinnedPaths = pins.filter((pin) => pin.kind === "file").map((pin) => pin.title);
 
   const loadRepos = useCallback(async (signal?: AbortSignal) => {
@@ -100,14 +105,13 @@ export default function Home() {
 
   useEffect(() => {
     const controller = new AbortController();
-    setHistory(readChats());
-    setJobId(readStored<number | null>(JOB_KEY, null));
+    if (subject) setJobId(readStored<number | null>(JOB_KEY, null));
     void loadRepos(controller.signal);
     return () => {
       controller.abort();
       request.current?.abort();
     };
-  }, [loadRepos]);
+  }, [loadRepos, subject, JOB_KEY]);
 
   const stop = useCallback(() => {
     request.current?.abort();
@@ -132,17 +136,6 @@ export default function Home() {
     initiatedJob.current = null;
     setRepoId(id);
   }, [resetConversation]);
-
-  useEffect(() => {
-    function syncHistory(event: StorageEvent) {
-      if ((event.key !== CHAT_KEY && event.key !== null) || unsavedHistory.current) return;
-      const saved = readChats();
-      if (repoId !== null && saved[repoId]?.activeId !== activeChat?.id) resetConversation();
-      setHistory(saved);
-    }
-    window.addEventListener("storage", syncHistory);
-    return () => window.removeEventListener("storage", syncHistory);
-  }, [repoId, activeChat?.id, resetConversation]);
 
   useEffect(() => {
     if (jobId === null) return;
@@ -184,7 +177,7 @@ export default function Home() {
       controller.abort();
       clearTimeout(timer);
     };
-  }, [jobId, loadRepos, select]);
+  }, [jobId, loadRepos, select, JOB_KEY]);
 
   function indexRepository(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -192,6 +185,7 @@ export default function Home() {
   }
 
   async function indexUrl(repoUrl: string, selectOnFinish = true) {
+    if (!subject) { navigation.current?.close(); login(); return; }
     if (!repoUrl.trim() || submitting || jobId !== null) return;
     setSubmitting(true);
     setIndexError("");
@@ -205,23 +199,6 @@ export default function Home() {
       setIndexError(errorMessage(error));
     } finally {
       setSubmitting(false);
-    }
-  }
-
-  function updateHistory(id: number, update: (saved?: RepoChats) => RepoChats | undefined) {
-    const latest = unsavedHistory.current ?? readChats(history);
-    const next = { ...latest };
-    const updated = update(latest[id]);
-    if (updated?.chats.length) next[id] = updated;
-    else delete next[id];
-    setHistory(next);
-    try {
-      saveChats(next);
-      unsavedHistory.current = null;
-      setStorageWarning(false);
-    } catch {
-      unsavedHistory.current = next;
-      setStorageWarning(true);
     }
   }
 
@@ -310,6 +287,8 @@ export default function Home() {
   }
 
   function askAboutFile(text: string, scoped: Filters) {
+    if (!subject) { navigation.current?.close(); login(); return; }
+    if (!ready) return;
     stop();
     setFilters(scoped);
     setView("chat");
@@ -318,6 +297,8 @@ export default function Home() {
   }
 
   function askAboutComparison(result: Comparison, path?: string) {
+    if (!subject) { navigation.current?.close(); login(); return; }
+    if (!ready) return;
     if (!repo) return;
     const chat = activeChat ?? createChat(repo.id);
     updateChat(repo.id, chat.id, (saved) => ({ ...saved, comparison: { base: result.base, head: result.head, path } }));
@@ -326,6 +307,8 @@ export default function Home() {
 
   async function send(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (!subject) { navigation.current?.close(); login(); return; }
+    if (!ready) return;
     const text = question.trim();
     if (!repo?.ready || text.length < 3 || request.current) return;
     if (filters.since && filters.until && filters.since > filters.until) {
@@ -382,7 +365,7 @@ export default function Home() {
     <main className="workspace">
       <dialog ref={navigation} id="repository-drawer" className="repository-drawer" aria-label="Repository navigation"
         onClick={(event) => { if (event.target === event.currentTarget) event.currentTarget.close(); }}>
-      <RepositoryList
+      <RepositoryList signedIn={!!subject} login={() => { navigation.current?.close(); login(); }}
         repos={repos} selected={repo} select={(id) => {
           if (id !== repoId) select(id);
           navigation.current?.close();
@@ -422,6 +405,7 @@ export default function Home() {
             </div>
           </div>
           <div className="header-tools">
+            {account}
             {repo && (
               <div className="repo-summary">
                 {repo.ready && (
@@ -431,7 +415,7 @@ export default function Home() {
                     <button type="button" aria-pressed={view === "compare"} onClick={() => setView("compare")}>Compare</button>
                   </nav>
                 )}
-                {repo.ready && <button type="button" className="secondary-button chat-picker-trigger" aria-haspopup="dialog"
+                {ready && repo.ready && <button type="button" className="secondary-button chat-picker-trigger" aria-haspopup="dialog"
                   onClick={() => setPickerOpen(true)}>Chats</button>}
                 <a href={githubLink(repo.url)} target="_blank" rel="noreferrer">GitHub ↗</a>
               </div>
@@ -445,6 +429,7 @@ export default function Home() {
             </button>
           </div>
         </header>
+        {notice && <div className="cloud-notice" role="status">{notice} {retry && <button className="text-action" onClick={retry}>Retry</button>}</div>}
 
         {repo?.ready && view === "files" ? (
           <div className="conversation-scroll">
@@ -478,7 +463,7 @@ export default function Home() {
                   navigation.current?.showModal();
                   navigation.current?.querySelector<HTMLInputElement>("#repo-url")?.focus();
                 }}>
-                  Add GitHub repository
+                  {subject ? "Add GitHub repository" : "Explore repositories"}
                 </button>
                 {loading && <p role="status">Loading repositories... The server may take a minute to wake up.</p>}
               </div>
@@ -491,7 +476,12 @@ export default function Home() {
                   onClick={() => void indexUrl(repo.url)}>Index repository</button>
               </div>
             )}
-            {!loading && repo?.ready && !turns.length && !draft && (
+            {!ready && repo?.ready && <div className="welcome">
+              <h3>{subject ? "Opening your chats..." : "Explore this repository"}</h3>
+              <p>Browse file history and compare versions. Sign in to ask questions and save your chats.</p>
+              {!subject && <button className="index-button start-button" onClick={login}>Sign in to chat</button>}
+            </div>}
+            {ready && !loading && repo?.ready && !turns.length && !draft && (
               <div className="welcome">
                 <h3>What do you want to know?</h3>
                 <p>Ask about the code, why it changed, or who worked on it.</p>
@@ -530,7 +520,7 @@ export default function Home() {
           </div>
         </div>}
 
-        {repo?.ready && view === "chat" && (
+        {ready && repo?.ready && view === "chat" && (
           <div className="composer">
             {activeChat?.comparison ? (
               <div className="comparison-scope">
@@ -546,7 +536,6 @@ export default function Home() {
             <ContextPins key={activeChat?.id || repo.id} pins={pins} add={addPin} remove={(id) => {
               if (activeChat) updateChat(repo.id, activeChat.id, (saved) => ({ ...saved, pins: saved.pins.filter((pin) => pin.id !== id) }));
             }} />
-            {storageWarning && <p role="alert">Browser storage is full or unavailable. New chat changes are available in this tab.</p>}
             {askError && <p className="ask-error" role="alert">{askError}</p>}
             <form onSubmit={send}>
               <label className="sr-only" htmlFor="question">Question</label>
@@ -569,7 +558,7 @@ export default function Home() {
                 ? <button className="secondary-button" type="button" onClick={stop}>Stop</button>
                 : <button className="ask-button" disabled={question.trim().length < 3}>Ask <span aria-hidden="true">↑</span></button>}
             </form>
-            <p>AskRepo uses recent messages and pinned context. Chats are saved in this browser.</p>
+            <p>AskRepo uses recent messages and pinned context. Chats sync to your account.</p>
           </div>
         )}
       </section>

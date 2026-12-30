@@ -1,6 +1,6 @@
 {$ASKREPO_SITE_ADDRESS} {
   request_body {
-    max_size 24KiB
+    max_size 3MiB
   }
   reverse_proxy frontend:3000 {
     header_up X-AskRepo-Client-IP {remote_host}

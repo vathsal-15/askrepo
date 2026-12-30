@@ -3,6 +3,8 @@ import { ApiError, githubLink, type Job, type Repo } from "../lib/api";
 import type { HistoryAction } from "./history-confirmation";
 
 interface Props {
+  signedIn: boolean;
+  login: () => void;
   close: () => void;
   repos: Repo[];
   selected: Repo | undefined;
@@ -66,7 +68,7 @@ export function RepositoryList(props: Props) {
         </div>
       </header>
 
-      <form className="index-form" onSubmit={submit}>
+      {props.signedIn ? <form className="index-form" onSubmit={submit}>
         <label htmlFor="repo-url">GitHub repository URL</label>
         <input
           id="repo-url"
@@ -77,7 +79,7 @@ export function RepositoryList(props: Props) {
           required
         />
         <button className="index-button" disabled={working || !url.trim()}>Index repository</button>
-      </form>
+      </form> : <button className="index-button" onClick={props.login}>Sign in to index a repository</button>}
 
       {(working || job || error) && (
         <div className="job-status" data-status={status} role="status">
@@ -142,7 +144,7 @@ export function RepositoryList(props: Props) {
       </nav>
 
       {historyNotice && <p className="repo-action-notice" role="status">{historyNotice}</p>}
-      {selected && (
+      {selected && props.signedIn && (
         <footer className="repo-footer">
           <a href={githubLink(selected.url)} target="_blank" rel="noreferrer">Open on GitHub ↗</a>
           <button type="button" onClick={() => setUrl(selected.url)} disabled={working}>Use URL for reindexing</button>
