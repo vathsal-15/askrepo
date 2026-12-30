@@ -16,7 +16,14 @@ body::after {
   background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 160 160' width='160' height='160' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='g'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.84' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Cpath filter='url(%23g)' opacity='.9' d='M0 0h160v160H0z'/%3E%3C/svg%3E");
 }
 .workspace { background: transparent; }
-.conversation-header { background: #fff8e5b8; backdrop-filter: blur(20px); border-bottom: 1px solid #fff9; }
+.conversation-header {
+  background: #fff8e5b8 url("/branch-lines.svg") center / min(58vw, 960px) auto no-repeat;
+  backdrop-filter: blur(20px);
+  border-bottom: 1px solid #fff9;
+}
+@media (max-width: 760px) {
+  .conversation-header { background-size: 540px auto; background-position: center bottom; }
+}
 .repository-drawer, .account-dialog { background: #fff8e8f2; backdrop-filter: blur(28px); }
 .entry { display: grid; place-items: center; min-height: 100dvh; padding: 28px 18px; color: #301702; }
 .entry-brand { display: inline-block; font: 700 22px var(--editorial); letter-spacing: -.055em; }

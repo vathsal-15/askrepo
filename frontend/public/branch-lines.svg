@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 96" fill="none">
+  <defs>
+    <linearGradient id="fade">
+      <stop stop-color="#ed9200" stop-opacity="0"/>
+      <stop offset=".28" stop-color="#ed9200" stop-opacity=".42"/>
+      <stop offset=".72" stop-color="#d65a00" stop-opacity=".32"/>
+      <stop offset="1" stop-color="#d65a00" stop-opacity="0"/>
+    </linearGradient>
+  </defs>
+  <g stroke="url(#fade)" stroke-width="1.4">
+    <path d="M0 56L960 56.01"/>
+    <path d="M0 82H200C260 82 250 56 310 56H386C448 56 432 21 494 21H960"/>
+    <path d="M0 56H560C620 56 608 82 668 82H960"/>
+  </g>
+  <g fill="#fff1c4" stroke="#e48017" stroke-width="1.6" opacity=".62">
+    <circle cx="182" cy="82" r="3"/>
+    <circle cx="334" cy="56" r="4"/>
+    <circle cx="507" cy="21" r="3"/>
+    <circle cx="545" cy="56" r="4"/>
+    <circle cx="692" cy="82" r="3"/>
+    <circle cx="779" cy="56" r="3"/>
+  </g>
+</svg>

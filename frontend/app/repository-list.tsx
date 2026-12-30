@@ -17,7 +17,6 @@ interface Props {
   error: string;
   listError: string;
   retryList: () => void;
-  currentChat?: { id: string; title: string };
   historyNotice: string;
   requestHistoryAction: (action: HistoryAction) => void;
 }
@@ -29,7 +28,7 @@ export function errorMessage(error: unknown): string {
 export function RepositoryList(props: Props) {
   const {
     repos, selected, select, url, setUrl, submit, working, job, error, listError, retryList,
-    currentChat, historyNotice, requestHistoryAction,
+    historyNotice, requestHistoryAction,
   } = props;
   const percent = Math.min(100, Math.max(0, job?.progress_percent ?? (job?.status === "done" ? 100 : 0)));
   const status = job?.status ?? (error && !working ? "failed" : "queued");
@@ -72,13 +71,6 @@ export function RepositoryList(props: Props) {
       <nav aria-label="Indexed repositories" className="repo-list">
         <div className="repo-list-heading">
           <h2>Repositories</h2>
-          <button type="button" className="repo-tool"
-            aria-label={currentChat ? "Delete " + currentChat.title : "Delete current chat"}
-            title={currentChat ? "Delete current chat" : "No chat selected"}
-            disabled={!selected || !currentChat}
-            onClick={() => { if (selected && currentChat) requestHistoryAction({ kind: "clear", repo: selected, chat: currentChat }); }}>
-            <span className="bin-icon" aria-hidden="true" />
-          </button>
         </div>
         {listError && <p className="list-error" role="alert">{listError} <button onClick={retryList}>Retry</button></p>}
         {!listError && !repos.length && !working && <p className="repo-action-notice">No repositories yet.</p>}

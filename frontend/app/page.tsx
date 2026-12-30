@@ -374,7 +374,7 @@ function Workspace({ subject, onLinked, login, account, welcome, firstName }: {w
         close={() => navigation.current?.close()} url={url} setUrl={setUrl}
         submit={indexRepository} working={submitting || jobId !== null} job={job}
         error={indexError} listError={listError} retryList={() => { setLoading(true); setListError(""); void loadRepos(); }}
-        currentChat={activeChat} historyNotice={historyNotice} requestHistoryAction={requestHistoryAction}
+        historyNotice={historyNotice} requestHistoryAction={requestHistoryAction}
       />
       </dialog>
       {repo && pickerOpen && (
