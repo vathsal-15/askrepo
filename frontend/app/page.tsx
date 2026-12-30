@@ -15,6 +15,7 @@ import { HistoryConfirmation, type HistoryAction } from "./history-confirmation"
 import { QuestionFilters } from "./question-filters";
 import { errorMessage, RepositoryList } from "./repository-list";
 
+import { RepoReel, ViewTabs } from "./workspace-motion";
 import { ChatPicker } from "./chat-picker";
 import { ContextPins } from "./context-pins";
 import { IndexDetails } from "./index-details";
@@ -409,11 +410,7 @@ function Workspace({ subject, onLinked, login, account }: {subject?: string; onL
             {repo && (
               <div className="repo-summary">
                 {repo.ready && (
-                  <nav className="workspace-views" aria-label="Repository views">
-                    <button type="button" aria-pressed={view === "chat"} onClick={() => setView("chat")}>Chat</button>
-                    <button type="button" aria-pressed={view === "files"} onClick={() => setView("files")}>File history</button>
-                    <button type="button" aria-pressed={view === "compare"} onClick={() => setView("compare")}>Compare</button>
-                  </nav>
+                  <ViewTabs view={view} change={setView} />
                 )}
                 {ready && repo.ready && <button type="button" className="secondary-button chat-picker-trigger" aria-haspopup="dialog"
                   onClick={() => setPickerOpen(true)}>Chats</button>}
@@ -432,18 +429,18 @@ function Workspace({ subject, onLinked, login, account }: {subject?: string; onL
         {notice && <div className="cloud-notice" role="status">{notice} {retry && <button className="text-action" onClick={retry}>Retry</button>}</div>}
 
         {repo?.ready && view === "files" ? (
-          <div className="conversation-scroll">
+          <div key={String(repoId) + view} className="conversation-scroll">
             <FileHistory key={repo.id} repoId={repo.id} ask={(text, scoped) => {
               if (activeChat?.comparison) updateChat(repo.id, activeChat.id, (saved) => ({ ...saved, comparison: undefined }));
               askAboutFile(text, scoped);
             }} pinFile={pinFile} canPin={canPin} pinnedPaths={pinnedPaths} />
           </div>
         ) : repo?.ready && view === "compare" ? (
-          <div className="conversation-scroll">
+          <div key={String(repoId) + view} className="conversation-scroll">
             <VersionCompare key={repo.id + ":" + (activeChat?.id || "")} repo={repo}
               selected={activeChat?.comparison} ask={askAboutComparison} />
           </div>
-        ) : <div className="conversation-scroll" onScroll={({ currentTarget }) => {
+        ) : <div key={String(repoId) + view} className="conversation-scroll" onScroll={({ currentTarget }) => {
           followLatest.current = currentTarget.scrollHeight - currentTarget.scrollTop - currentTarget.clientHeight < 80;
         }}>
           <div className="conversation-content">
@@ -457,7 +454,7 @@ function Workspace({ subject, onLinked, login, account }: {subject?: string; onL
             )}
             {!repo && (
               <div className="empty-message start-panel">
-                <h3>Every repo has a story.</h3>
+                <h3><span><span>Every repo</span></span>{" "}<span><span>has a story.</span></span></h3>
                 <p>Add a public GitHub repository to explore its code, trace changes, and ask questions.</p>
                 <button type="button" className="index-button start-button" onClick={() => {
                   navigation.current?.showModal();
@@ -468,6 +465,7 @@ function Workspace({ subject, onLinked, login, account }: {subject?: string; onL
                 {loading && <p role="status">Loading repositories... The server may take a minute to wake up.</p>}
               </div>
             )}
+            {!repo && <RepoReel repos={repos} select={select} />}
             {repo && !repo.ready && (
               <div className="empty-message">
                 <h3>This repository needs an index</h3>

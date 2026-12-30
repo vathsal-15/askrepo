@@ -1,0 +1,101 @@
+/* Keep the reading surface stationary. Move only on a change of view. */
+.workspace { --settle: cubic-bezier(.18,.82,.22,1); }
+.start-panel h3 > span { display: block; overflow: clip; padding: .06em .05em .13em; margin: -.06em -.05em -.13em; }
+.start-panel h3 > span > span { display: block; }
+.workspace-views { position: relative; isolation: isolate; }
+.workspace-views::before {
+  content: ""; position: absolute; inset: 3px auto 3px 0; z-index: -1;
+  width: var(--tab-width); transform: translateX(var(--tab-x)); border-radius: 5px;
+  background: var(--accent-orange);
+}
+.workspace-views button[aria-pressed="true"] { background: transparent; }
+
+.repo-reel { margin: clamp(32px, 7vh, 90px) 0 32px; }
+.reel-label {
+  display: flex; justify-content: space-between; align-items: center; height: 32px;
+  color: var(--text); font: 700 11px var(--editorial); letter-spacing: .12em; text-transform: uppercase;
+}
+.reel-label button { font-size: 13px; padding: 6px 10px; text-decoration: underline; text-underline-offset: 3px; }
+.reel-window { overflow-x: auto; padding-block: 8px; }
+#repo-track { width: max-content; display: flex; }
+#repo-track button {
+  width: 226px; margin-right: 14px; text-align: left; padding: 14px 18px; position: relative;
+  border: 1px solid #fff9; border-radius: 17px; color: var(--text);
+  background: linear-gradient(115deg,#fff9,#fff3); box-shadow: inset 0 1px 2px #fffc;
+}
+#repo-track button::after { content: "\2197"; position: absolute; top: 11px; right: 16px; }
+#repo-track :is(strong,small) { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#repo-track small { margin: 0 20px 4px 0; font-size: 12px; }
+#repo-track strong { font: 600 16px var(--editorial); }
+#repo-track button:focus-visible { outline: 2px solid var(--text); outline-offset: -4px; }
+#repo-track button[aria-hidden], .reel-label button { display: none; }
+@keyframes reel-lap { to { transform: translate3d(-50%,0,0); } }
+@keyframes line-lift { from { transform: translateY(115%) rotate(3deg); } }
+@keyframes rise-in { from { opacity: 0; translate: 0 30px; } }
+@keyframes panel-in { from { opacity: 0; translate: 0 14px; scale: .985; } }
+@keyframes row-in { from { opacity: 0; translate: 26px 0; } }
+
+@media (prefers-reduced-motion: no-preference) {
+  .start-panel h3 > span > span { transform-origin: left bottom; animation: line-lift 790ms var(--settle) backwards; }
+  .start-panel h3 > span:nth-child(2) > span { animation-delay: 95ms; }
+  .start-panel > p:first-of-type { animation: rise-in 650ms var(--settle) 190ms backwards; }
+  .start-panel .start-button { animation: rise-in 640ms var(--settle) 270ms backwards; }
+  .repo-reel { animation: rise-in 660ms var(--settle) 330ms backwards; }
+  .repo-reel[data-moving=true] .reel-label button { display: block; }
+  .repo-reel[data-moving=true]:not(:has(#repo-track :focus-visible)) {
+    .reel-window { overflow: clip; mask-image: linear-gradient(90deg,transparent,#000 3%,#000 97%,transparent); }
+    #repo-track { animation-name: reel-lap; animation-timing-function: linear; animation-iteration-count: infinite; }
+    #repo-track button[aria-hidden] { display: block; }
+    &[data-paused=true] #repo-track, .reel-window:hover #repo-track { animation-play-state: paused; }
+  }
+  .workspace-views::before { transition: transform 390ms var(--settle), width 350ms var(--settle); }
+  .workspace-views button { transition: color 180ms ease; }
+  .conversation-scroll:not(:has(.start-panel)), .composer { animation: panel-in 370ms var(--settle) backwards; }
+  .workspace:has(.repository-drawer[open]) .conversation { transform: translateX(-1.4vw) scale(.985); }
+  .conversation { transition: transform 510ms var(--settle); }
+  .repository-drawer { transition-duration: 480ms; transition-timing-function: var(--settle); }
+  .repository-drawer[open] .repo-row:nth-child(-n+9) { animation: row-in 500ms var(--settle) 85ms backwards; }
+  .repository-drawer[open] .repo-row:nth-child(3) { animation-delay: 120ms; }
+  .repository-drawer[open] .repo-row:nth-child(4) { animation-delay: 155ms; }
+  .repository-drawer[open] .repo-row:nth-child(n+5):nth-child(-n+9) { animation-delay: 190ms; }
+  .workspace dialog[open]:not(.repository-drawer), .account-dialog[open] { animation: panel-in 340ms cubic-bezier(.18,.82,.22,1); }
+  .turn-streaming > :is(.question-bubble,.answer-bubble) { animation: panel-in 420ms var(--settle) backwards; }
+  .turn-streaming .answer-bubble { animation-delay: 90ms; }
+  @media (hover: hover) {
+    .repo-name, #repo-track button::after { transition: translate 340ms var(--settle); }
+    .repo-item:hover .repo-name { translate: 6px 0; }
+    #repo-track button:hover::after { translate: 3px -3px; }
+    .workspace :is(.secondary-button,.index-button,.ask-button,.suggestions button,#repo-track button) {
+      transition: translate 350ms var(--settle), scale 300ms var(--settle), background-color 200ms, border-color 200ms;
+    }
+    .workspace :is(.secondary-button,.index-button,.ask-button,.suggestions button,#repo-track button):enabled:hover {
+      translate: 0 -3px; scale: 1.015;
+    }
+    .workspace :is(.secondary-button,.index-button,.ask-button,.suggestions button,#repo-track button):enabled:active {
+      translate: 0 0; scale: .98;
+    }
+  }
+}
+@media (max-width: 540px) {
+  .conversation-header { grid-template-columns: minmax(0,1fr) auto auto; gap: 6px; }
+  .account-trigger { grid-column: 2; grid-row: 1; max-width: 86px; }
+  .drawer-trigger { grid-column: 3; }
+  .start-panel h3 { font-size: clamp(30px, 10vw, 46px); }
+}
+
+@media (max-width: 375px) {
+  .conversation-header { padding-inline: 10px; }
+  .conversation-header h2 { font-size: 18px; }
+  .conversation-header .drawer-trigger { font-size: 12px; padding-inline: 7px; }
+  .drawer-trigger .drawer-glyph { display: none; }
+  .conversation-header .account-trigger { max-width: 76px; padding-inline: 6px; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  @supports (animation-timeline: view()) {
+    .repository-drawer .repo-row:nth-child(n+10) {
+      animation: rise-in linear backwards;
+      animation-timeline: view();
+      animation-range: entry 0% entry 100%;
+    }
+  }
+}
