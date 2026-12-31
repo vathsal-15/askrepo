@@ -161,3 +161,6 @@ FROM workspace_jobs w LEFT JOIN workspace_links l ON l.github_subject = w.subjec
 CREATE OR REPLACE VIEW account_repos AS
 SELECT DISTINCT a.workspace, j.repo_id FROM account_jobs a JOIN jobs j ON j.id = a.job_id
 WHERE j.status = 'done' AND j.repo_id IS NOT NULL;
+
+CREATE INDEX IF NOT EXISTS idx_jobs_done_repo_time ON jobs(repo_id, updated_at DESC) WHERE status = 'done';
+CREATE INDEX IF NOT EXISTS idx_request_limits_bucket ON request_limits(bucket);

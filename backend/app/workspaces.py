@@ -3,7 +3,7 @@ import uuid
 
 from fastapi import HTTPException, Request
 import psycopg
-from .config import settings
+from .db import connection
 from psycopg.types.json import Jsonb
 
 
@@ -67,7 +67,7 @@ def connect_workspaces(conn, google, github):
 
 
 def require_repo(request: Request, repo_id: int):
-    with psycopg.connect(settings.database_url) as conn:
+    with connection() as conn:
         owner, _ = resolve(conn, request.state.subject)
         found = conn.execute(
             "SELECT 1 FROM account_repos WHERE workspace = %s AND repo_id = %s", (owner, repo_id),

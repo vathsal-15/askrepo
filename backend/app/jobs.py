@@ -1,6 +1,4 @@
-import psycopg
-
-from .config import settings
+from .db import connection
 from .validation import canonical_url, parse_github_url
 
 MAX_QUEUED = 20
@@ -14,7 +12,7 @@ class QueueFull(Exception):
 def enqueue(raw_url: str, subject: str) -> int:
     owner, name = parse_github_url(raw_url)
     url = canonical_url(owner, name)
-    with psycopg.connect(settings.database_url) as conn:
+    with connection() as conn:
         conn.execute("SELECT pg_advisory_xact_lock(%s)", (INDEX_QUEUE_LOCK,))
         row = conn.execute(
             "SELECT id FROM jobs WHERE lower(url) = lower(%s) AND status IN ('queued', 'running') "

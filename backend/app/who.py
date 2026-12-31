@@ -3,7 +3,7 @@ import re
 import psycopg
 from psycopg.rows import dict_row
 
-from .config import settings
+from .db import connection
 from .filters import SearchFilters, path_pattern
 
 LEAD = re.compile(
@@ -122,7 +122,7 @@ def _find_people(
 
 def who_answer(repo_id: int, question: str, filters: SearchFilters) -> dict:
     terms = keywords(question)
-    with psycopg.connect(settings.database_url, row_factory=dict_row) as conn:
+    with connection(row_factory=dict_row) as conn:
         repo = conn.execute("SELECT * FROM repos WHERE id = %s", (repo_id,)).fetchone()
         explicit_path = next((term for term in terms if "/" in term or "." in term), None)
         if explicit_path and not filters.path:

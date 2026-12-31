@@ -11,10 +11,10 @@ import psycopg
 from fastapi import Depends, FastAPI, HTTPException, Query, Response
 from pydantic import BaseModel, Field
 from psycopg.rows import dict_row
+from psycopg_pool import PoolTimeout, TooManyRequests
 
 from .ask import router as ask_router
-from .config import settings
-from .db import check_database, migrate
+from .db import api_pool, check_database, connection, migrate, pooling_enabled
 from .file_history import router as file_router
 from .filters import SOURCE_KINDS, SearchFilters
 from .jobs import INDEX_QUEUE_LOCK, QueueFull, enqueue
@@ -28,10 +28,20 @@ from .workspaces import connect_workspaces, resolve, require_repo
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     migrate()
-    yield
+    with api_pool():
+        yield
 
 
 app = FastAPI(title="AskRepo API", version="1.0.0", lifespan=lifespan)
+
+
+@app.exception_handler(PoolTimeout)
+@app.exception_handler(TooManyRequests)
+async def pool_overloaded(request: Request, exc: Exception):
+    return JSONResponse({"detail": "Database busy. Please try again shortly."},
+                        status_code=503, headers={"Retry-After": "3"})
+
+
 app.include_router(ask_router)
 app.include_router(file_router, dependencies=[Depends(require_repo)])
 app.include_router(versions_router, dependencies=[Depends(require_repo)])
@@ -68,14 +78,14 @@ def connect_accounts(request: Request) -> dict:
     google, github = sorted([request.state.subject, partner], reverse=True)
     if not re.fullmatch(r"google:[0-9]{1,64}", google) or not re.fullmatch(r"github:[0-9]{1,64}", github):
         raise HTTPException(400, "Both providers are required.")
-    with psycopg.connect(settings.database_url) as conn:
+    with connection() as conn:
         connect_workspaces(conn, google, github)
     return {"linked": True}
 
 
 @app.get("/workspace")
 def get_workspace(request: Request) -> dict:
-    with psycopg.connect(settings.database_url) as conn:
+    with connection() as conn:
         subject, linked = resolve(conn, request.state.subject)
         row = conn.execute(
             "SELECT revision, history FROM user_workspaces WHERE subject = %s",
@@ -86,7 +96,7 @@ def get_workspace(request: Request) -> dict:
 
 @app.post("/workspace")
 def save_workspace(request: Request, body: Workspace) -> dict:
-    with psycopg.connect(settings.database_url) as conn:
+    with connection() as conn:
         subject, _ = resolve(conn, request.state.subject)
         conn.execute("INSERT INTO user_workspaces (subject) VALUES (%s) ON CONFLICT DO NOTHING", (subject,))
         saved = conn.execute(
@@ -111,6 +121,7 @@ def health() -> dict:
         "backend": True,
         "repository_scope": "workspace-v2",
         "database": database,
+        "connection_pool": pooling_enabled(),
     }
 
 
@@ -127,7 +138,7 @@ def add_repo(body: RepoRequest, request: Request) -> dict:
 
 @app.get("/jobs/{job_id}")
 def get_job(job_id: int, request: Request) -> dict:
-    with psycopg.connect(settings.database_url, row_factory=dict_row) as conn:
+    with connection(row_factory=dict_row) as conn:
         owner, _ = resolve(conn, request.state.subject)
         row = conn.execute(
             "SELECT id, url, status, progress, progress_percent, error, repo_id, created_at, updated_at "
@@ -142,7 +153,7 @@ def get_job(job_id: int, request: Request) -> dict:
 @app.get("/account/repos")
 @app.get("/repos")
 def list_repos(request: Request) -> list[dict]:
-    with psycopg.connect(settings.database_url, row_factory=dict_row) as conn:
+    with connection(row_factory=dict_row) as conn:
         owner, _ = resolve(conn, request.state.subject)
         return conn.execute(
             """
@@ -161,7 +172,7 @@ def list_repos(request: Request) -> list[dict]:
 
 @app.delete("/repos/{repo_id}", status_code=204)
 def remove_repo(repo_id: int, request: Request) -> Response:
-    with psycopg.connect(settings.database_url) as conn:
+    with connection() as conn:
         conn.execute("SELECT pg_advisory_xact_lock(%s)", (INDEX_QUEUE_LOCK,))
         owner, _ = resolve(conn, request.state.subject)
         conn.execute(
@@ -190,7 +201,7 @@ def search(request: Request, query: SearchRequest = Query()) -> list[dict]:
         raise HTTPException(400, f"kinds must be from: {', '.join(SOURCE_KINDS)}")
     if not q.strip() or "\0" in q:
         raise HTTPException(400, "Enter a valid search query.")
-    with psycopg.connect(settings.database_url) as conn:
+    with connection() as conn:
         exists = conn.execute("SELECT 1 FROM repos WHERE id = %s", (repo_id,)).fetchone()
     if exists is None:
         raise HTTPException(404, "Repository not found")

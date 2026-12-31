@@ -3,7 +3,7 @@ import re
 import psycopg
 from psycopg.rows import dict_row
 
-from .config import settings
+from .db import connection
 from .conversation import ChatTurn
 from .embeddings import TEXT_SEARCH_ONLY, embed_query
 from .filters import SearchFilters, path_pattern
@@ -124,7 +124,7 @@ def hybrid_search(
 ) -> list[dict]:
     filters = filters or SearchFilters()
     references = [(kind.lower(), number) for kind, number in REFERENCE.findall(query)][:6]
-    with psycopg.connect(settings.database_url, row_factory=dict_row) as conn:
+    with connection(row_factory=dict_row) as conn:
         conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
         paths = file_references(conn, repo_id, query)
         history = HISTORY.search(query)

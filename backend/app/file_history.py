@@ -2,7 +2,7 @@ import psycopg
 from fastapi import APIRouter, Depends, HTTPException, Query
 from psycopg.rows import dict_row
 
-from .config import settings
+from .db import connection
 from .rate_limit import limit_questions
 
 router = APIRouter(prefix="/repos/{repo_id}/files", dependencies=[Depends(limit_questions)])
@@ -19,7 +19,7 @@ def repository_url(conn: psycopg.Connection, repo_id: int) -> str:
 def list_files(repo_id: int, q: str = Query(default="", max_length=400)) -> list[dict]:
     if "\0" in q:
         raise HTTPException(400, "Enter a valid file name.")
-    with psycopg.connect(settings.database_url, row_factory=dict_row) as conn:
+    with connection(row_factory=dict_row) as conn:
         repository_url(conn, repo_id)
         return conn.execute(
             """
@@ -47,7 +47,7 @@ def list_files(repo_id: int, q: str = Query(default="", max_length=400)) -> list
 def source_preview(repo_id: int, url: str = Query(min_length=1, max_length=2200)) -> dict:
     if "\x00" in url:
         raise HTTPException(400, "Enter a valid source link.")
-    with psycopg.connect(settings.database_url, row_factory=dict_row) as conn:
+    with connection(row_factory=dict_row) as conn:
         row = conn.execute(
             "SELECT kind, title, content, metadata FROM chunks "
             "WHERE repo_id = %s AND url = %s ORDER BY length(content) DESC, id LIMIT 1",
@@ -76,7 +76,7 @@ def timeline(
     if "\0" in path:
         raise HTTPException(400, "Enter a valid file path.")
     page_size = 20
-    with psycopg.connect(settings.database_url, row_factory=dict_row) as conn:
+    with connection(row_factory=dict_row) as conn:
         base = repository_url(conn, repo_id)
         rows = conn.execute(
             """

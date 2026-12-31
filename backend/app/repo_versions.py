@@ -7,7 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from psycopg.rows import dict_row
 from pydantic import BaseModel, Field, field_validator
 
-from .config import settings
+from .db import connection
 from .github_api import GitHubError, api_get
 from .rate_limit import limit_questions
 
@@ -32,7 +32,7 @@ class VersionPair(BaseModel):
 
 
 def repository(repo_id: int) -> dict:
-    with psycopg.connect(settings.database_url, row_factory=dict_row) as conn:
+    with connection(row_factory=dict_row) as conn:
         row = conn.execute(
             "SELECT owner, name, url, head_sha, default_branch FROM repos WHERE id = %s",
             (repo_id,),
@@ -140,7 +140,7 @@ def comparison_sources(diff: dict, question: str, limit: int, path: str | None =
 @router.get("/versions")
 def versions(repo_id: int) -> list[dict]:
     repository(repo_id)
-    with psycopg.connect(settings.database_url, row_factory=dict_row) as conn:
+    with connection(row_factory=dict_row) as conn:
         return conn.execute(
             "SELECT sha, split_part(coalesce(message, ''), chr(10), 1) AS message, authored_at "
             "FROM commits WHERE repo_id = %s ORDER BY authored_at DESC NULLS LAST, id DESC LIMIT 60",

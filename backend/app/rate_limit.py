@@ -1,10 +1,10 @@
 import hashlib
 import time
 
-import psycopg
 from fastapi import HTTPException, Request
 
 from .config import settings
+from .db import connection
 
 WINDOW = 60
 
@@ -15,9 +15,11 @@ def limit(request: Request, action: str, maximum: int) -> None:
     now = int(time.time())
     bucket = now // WINDOW
     client = request.client.host if request.client else "unknown"
-    client = getattr(request.state, "proxy_client", None) or client
+    # Only the authenticated proxy can set subject. Shared networks should not share one quota.
+    subject = getattr(request.state, "subject", None)
+    client = subject or getattr(request.state, "proxy_client", None) or client
     key = hashlib.sha256(f"{action}:{client}".encode()).hexdigest()
-    with psycopg.connect(settings.database_url) as conn:
+    with connection() as conn:
         count = conn.execute(
             """
             INSERT INTO request_limits (client_key, bucket, count) VALUES (%s, %s, 1)

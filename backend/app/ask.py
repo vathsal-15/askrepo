@@ -2,7 +2,6 @@ import json
 import logging
 from contextlib import closing
 
-import psycopg
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from pydantic import Field
@@ -10,7 +9,7 @@ from pydantic import Field
 from . import cache
 from .workspaces import require_repo
 from .answer import answer_stream
-from .config import settings
+from .db import connection
 from .conversation import CHAT_NOTE, CHAT_RECALL, FOLLOW_UP, HISTORY_TURNS, ChatTurn, ContextPin
 from .filters import SOURCE_KINDS, SearchFilters
 from .llm import LLMError
@@ -38,7 +37,7 @@ def check_request(body: AskRequest) -> tuple[str, int]:
         raise HTTPException(400, "Enter a valid question with at least three characters.")
     if body.kinds and not set(body.kinds) <= set(SOURCE_KINDS):
         raise HTTPException(400, "Unknown source kind.")
-    with psycopg.connect(settings.database_url) as conn:
+    with connection() as conn:
         found = conn.execute("SELECT index_revision FROM repos WHERE id = %s", (body.repo_id,)).fetchone()
     if found is None:
         raise HTTPException(404, "Repository not found.")

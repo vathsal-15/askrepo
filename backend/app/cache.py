@@ -4,7 +4,7 @@ import json
 import psycopg
 from psycopg.types.json import Jsonb
 
-from .config import settings
+from .db import connection
 from .filters import SearchFilters
 
 TTL_DAYS = 7
@@ -19,7 +19,7 @@ def make_key(
 
 def get(key: str) -> dict | None:
     try:
-        with psycopg.connect(settings.database_url) as conn:
+        with connection() as conn:
             row = conn.execute(
                 "SELECT response FROM answer_cache WHERE key = %s "
                 "AND created_at > now() - make_interval(days => %s)",
@@ -32,7 +32,7 @@ def get(key: str) -> dict | None:
 
 def put(key: str, repo_id: int, response: dict) -> None:
     try:
-        with psycopg.connect(settings.database_url) as conn:
+        with connection() as conn:
             conn.execute(
                 "INSERT INTO answer_cache (key, repo_id, response) VALUES (%s, %s, %s) "
                 "ON CONFLICT (key) DO UPDATE SET response = EXCLUDED.response, created_at = now()",

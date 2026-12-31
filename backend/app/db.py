@@ -1,12 +1,56 @@
+from contextlib import contextmanager
 from hashlib import sha256
 from pathlib import Path
 import os
 
 import psycopg
+from psycopg.rows import tuple_row
+from psycopg_pool import ConnectionPool
 
 from .config import settings
 
 SCHEMA_PATH = Path(__file__).parent / "schema.sql"
+
+
+_pool: ConnectionPool | None = None
+
+
+def pooling_enabled() -> bool:
+    return _pool is not None
+
+
+@contextmanager
+def api_pool():
+    """Only the API process pools short transactions. The worker keeps its session lock."""
+    global _pool
+    if not settings.db_pool_size:
+        yield
+        return
+    with ConnectionPool(
+        settings.database_url, min_size=1, max_size=settings.db_pool_size,
+        timeout=5, max_waiting=64, max_idle=60, open=False,
+        kwargs={"connect_timeout": 5}, check=ConnectionPool.check_connection,
+    ) as pool:
+        _pool = pool
+        try:
+            yield
+        finally:
+            _pool = None
+
+
+@contextmanager
+def connection(*, row_factory=tuple_row):
+    pool = _pool
+    if pool is None:
+        with psycopg.connect(settings.database_url, row_factory=row_factory) as conn:
+            yield conn
+        return
+    with pool.connection() as conn:
+        conn.row_factory = row_factory
+        try:
+            yield conn
+        finally:
+            conn.row_factory = tuple_row
 
 
 def migrate() -> None:
